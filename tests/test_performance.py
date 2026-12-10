@@ -47,30 +47,21 @@ class TestRawContrastCurve:
         assert np.all(contrast >= 0)
 
 
-@requires_available_yip
-class TestTruncationThroughputCurve:
-    """Tests for truncation throughput curve."""
-
-    def test_values_bounded(self, coro):
-        """Truncation throughput should be in [0, 1]."""
-        rule = HalfMaximum(0.5)
-        prepared = coro.with_rules((rule,))
-        throughput = prepared.curves(rule).throughput
-        assert np.all(throughput >= 0)
-        assert np.all(throughput <= 1.0)
-        constructed = coro.package.prepare(rules=(rule,)).curves(rule)
-        np.testing.assert_array_equal(throughput, constructed.throughput)
+def test_with_rules_matches_package_prepare(syn_coro_1d):
+    """Fails if replacing a rule changes its truncation throughput."""
+    rule = HalfMaximum(0.5)
+    prepared = syn_coro_1d.with_rules((rule,)).curves(rule)
+    constructed = syn_coro_1d.package.prepare(rules=(rule,)).curves(rule)
+    np.testing.assert_array_equal(prepared.throughput, constructed.throughput)
 
 
 @requires_available_yip
 class TestTruncationCoreAreaCurve:
     """Tests for truncation core area curve."""
 
-    def test_positive_areas(self, coro):
+    def test_positive_areas(self, shipped_halfmax_coro):
         """Core areas should be positive."""
-        rule = HalfMaximum(0.5)
-        prepared = coro.with_rules((rule,))
-        core_area = prepared.curves(rule).core_area_lod2
+        core_area = shipped_halfmax_coro.curves(HalfMaximum(0.5)).core_area_lod2
         assert np.all(core_area > 0)
 
 

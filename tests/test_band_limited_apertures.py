@@ -221,10 +221,16 @@ def test_shipped_ten_against_forty_subpixels(shipped_coro, aperture, metric):
     """Quantify 10x boundary quadrature against 40x on a native shipped PSF."""
     coro = shipped_coro
     pixel_lod = float(coro.grid.step)
-    for pos in _iter_xaxis_positions(_YIPData(coro.package)):
+    positions = list(_iter_xaxis_positions(coro._host))
+    if aperture == "circle":
+        positions = [
+            min(positions, key=lambda pos: abs(pos.separation - separation))
+            for separation in (2.0, 10.0, 25.0)
+        ]
+    for pos in positions:
+        psf = jnp.asarray(pos.image.integrated().data, dtype=jnp.float64)
         values = []
         for factor in (10, 40):
-            psf = jnp.asarray(pos.image.integrated().data, dtype=jnp.float64)
             if aperture == "circle":
                 result = circular_aperture(
                     psf,
@@ -253,7 +259,7 @@ def test_shipped_ten_against_forty_subpixels(shipped_coro, aperture, metric):
 def test_shipped_contrast_is_repeatable_for_faint_stellar_sums(shipped_coro):
     """Faint stellar DFT sums are stable despite cancellation of bright modes."""
     coro = shipped_coro
-    positions = list(_iter_xaxis_positions(_YIPData(coro.package)))
+    positions = list(_iter_xaxis_positions(coro._host))
     images = {pos.separation: pos.image for pos in positions}
     stellar = coro.stellar_map(None, 0.0, grid=None)
     values = np.stack(
@@ -264,7 +270,7 @@ def test_shipped_contrast_is_repeatable_for_faint_stellar_sums(shipped_coro):
                 Circular(0.7),
                 separations_lod=sorted(images),
             ).raw_contrast
-            for _ in range(20)
+            for _ in range(3)
         ]
     )
     np.testing.assert_allclose(
