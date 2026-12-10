@@ -18,12 +18,22 @@ on:
         default: "not slow"
         type: choice
         options: [ "not slow", "slow", "all" ]
+      gate:
+        description: "Quick-tier gate: enforce against the committed baselines, or report only and write new baselines"
+        default: "enforce"
+        type: choice
+        options: [ "enforce", "report" ]
+      quick_only:
+        description: "Skip the docs job (pilot runs)"
+        default: false
+        type: boolean
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # A manual run keeps its own group so pilot runs on one ref are not cancelled by each other.
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || '' }}
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 env:
@@ -41,7 +51,8 @@ jobs:
     name: Quick tier (py${{ matrix.python-version }}, ${{ matrix.precision }})
     if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.tier != 'slow')
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Runaway guard only: three times the cold median job time per lane (set from the report runs).
+    timeout-minutes: ${{ matrix.precision == 'float64' && 29 || 19 }}
     strategy:
       fail-fast: false
       matrix:
@@ -52,7 +63,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
@@ -89,12 +100,19 @@ jobs:
         run: ty check src/yippy
 
       - name: Quick tier
+        env:
+          LANE: ${{ matrix.precision }}
+          # Report mode writes baselines instead of comparing; the summary then never fails on counts.
+          BASELINE_WRITE: ${{ github.event_name == 'workflow_dispatch' && inputs.gate == 'report' && '--budget-baseline-write' || '' }}
         run: |
           # Populate the shared example data cache before workers read it.
           python -c "from yippy import fetch_yip; fetch_yip('eac1_aavc_2d')"
+          # No wall-clock failure flags: they include compile time, so they measure the cache and the runner.
           pytest tests/ -m "not slow and not network" -n 2 --dist loadfile -ra --tb=short \
-            --precision=${{ matrix.precision }} \
-            --timeout=300 --fail-slow=30s \
+            --precision="$LANE" \
+            --budget-json "budget-$LANE.json" \
+            --timeout=900 \
+            --budget-baseline "tests/testbudget-baseline-$LANE.json" $BASELINE_WRITE \
             --durations=15 --durations-min=1.0 \
             --junitxml=junit-quick.xml
 
@@ -107,11 +125,31 @@ jobs:
 
       - name: Job summary
         if: always()
-        run: python .github/scripts/ci_summary.py junit-quick.xml --title "Quick tier" --budget-seconds 600
+        env:
+          LANE: ${{ matrix.precision }}
+          CPU: ${{ steps.cpu.outputs.id }}
+          RESTORED: ${{ steps.jax-cache.outputs.cache-matched-key }}
+          HIT: ${{ steps.jax-cache.outputs.cache-hit }}
+          REPORT_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.gate == 'report' && '--report-only' || '' }}
+        run: |
+          python .github/scripts/ci_summary.py junit-quick.xml --title "Quick tier ($LANE)" \
+            --budget-json "budget-$LANE.json" --baseline "tests/testbudget-baseline-$LANE.json" \
+            --note "lane=$LANE" --note "cpu=$CPU" --note "cache restored=${RESTORED:-none} (exact hit: ${HIT:-false})" \
+            $REPORT_ONLY
+
+      - name: Upload the budget measurements and baseline
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: budget-${{ matrix.precision }}
+          path: |
+            budget-${{ matrix.precision }}.json
+            tests/testbudget-baseline-${{ matrix.precision }}.json
+          if-no-files-found: ignore
 
   docs:
     name: Docs with executed examples
-    if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.tier != 'slow')
+    if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || (inputs.tier != 'slow' && !inputs.quick_only))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -120,7 +158,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0   # hatch-vcs needs tags for the docs version
 
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: "3.12"
           enable-cache: true
@@ -156,7 +194,7 @@ jobs:
 
       - name: Job summary
         if: always()
-        run: python .github/scripts/ci_summary.py junit-docs.xml --title "Docs examples" --budget-seconds 300 --allow-skips
+        run: python .github/scripts/ci_summary.py junit-docs.xml --title "Docs examples" --allow-skips
 
   slow:
     name: Slow tier
@@ -168,7 +206,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: "3.12"
           enable-cache: true

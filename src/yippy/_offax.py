@@ -3,9 +3,9 @@
 from dataclasses import replace
 
 import astropy.units as u
-import jax
 import numpy as np
 from astropy.units import Quantity
+from hwoutils.precision import host_build
 from lod_unit import lod
 from optixstuff.grids import (
     Frame,
@@ -17,6 +17,10 @@ from optixstuff.grids import (
 
 from .logger import logger
 from .sampling import fraction_image, sample_units
+
+
+def _pixel_to_unit(grid, x, y):
+    return grid.pixel_to_unit(x, y)
 
 
 class OffAx:
@@ -232,25 +236,19 @@ class OffAx:
             and isinstance(y, Quantity)
             and x.unit == y.unit == u.pix
         ):
-            with jax.enable_x64():  # precision-ok: host pixel-pair transform
-                x, y = self.grid.pixel_to_unit(x.to_value(u.pix), y.to_value(u.pix))
+            x, y = host_build(
+                _pixel_to_unit, self.grid, x.to_value(u.pix), y.to_value(u.pix)
+            )
             x, y = np.asarray(x), np.asarray(y)
         else:
             values = []
             for value, axis in ((x, "x"), (y, "y")):
                 if isinstance(value, Quantity):
                     if value.unit == u.pix:
-                        with (
-                            jax.enable_x64()  # precision-ok: host pixel-axis transform
-                        ):
-                            point = self.grid.pixel_to_unit(
-                                value.to_value(u.pix)
-                                if axis == "x"
-                                else self.grid.center_x,
-                                value.to_value(u.pix)
-                                if axis == "y"
-                                else self.grid.center_y,
-                            )
+                        pixel = value.to_value(u.pix)
+                        px = pixel if axis == "x" else self.grid.center_x
+                        py = pixel if axis == "y" else self.grid.center_y
+                        point = host_build(_pixel_to_unit, self.grid, px, py)
                         value = np.asarray(getattr(point, axis))
                     elif value.unit == lod:
                         value = value.to_value(lod)

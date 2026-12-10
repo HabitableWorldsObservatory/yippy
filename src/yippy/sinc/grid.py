@@ -9,7 +9,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.leaves import as_float_leaf
-from hwoutils.precision import float_dtype
+from hwoutils.precision import float_dtype, host_build
 from optixstuff.grids import Measure, PixelGrid
 
 from yippy.sinc._types import (
@@ -458,14 +458,17 @@ def _local_peak(image, source, coordinates):
     return float(np.max(np.where(selected, image, -np.inf)))
 
 
+def _detector_coordinates(pixels):
+    return np.asarray(pixels.coordinates())
+
+
 def _symmetry_checks(cube, lattice, products, reflection, checks):
     reasons = Reason(0)
     count = cube.shape[0]
     passed = [True] * count
     residuals, axis_residuals, axis_exact = [], [], []
     tolerance = float(reflection.tolerance)
-    with jax.enable_x64():  # precision-ok: host-only detector coordinates
-        coordinates = np.asarray(products.pixels.coordinates())
+    coordinates = host_build(_detector_coordinates, products.pixels)
     declared = (
         bool(np.all(reflection.axes))
         and int(reflection.evidence) in (1, 2)
