@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.0.1](https://github.com/HabitableWorldsObservatory/yippy/compare/v4.0.0...v4.0.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **yippy:** build host float64 transforms through hwoutils.host_build and fix the PREC-3 waiver ([3698e54](https://github.com/HabitableWorldsObservatory/yippy/commit/3698e54903919a29de312419a7c8f9ffca5e8e01))
+
 ## [4.0.0](https://github.com/HabitableWorldsObservatory/yippy/compare/v3.0.0...v4.0.0) (2026-11-28)
 
 
