@@ -45,7 +45,7 @@ def offset_evidence(offsets, origin, spacing, indices, original_dtype=None):
         np.max(np.abs(offsets.astype(np.float64)), axis=0), np.abs(spacing)
     ).astype(dtype)
     tolerance = 4 * (np.nextafter(scale, np.array(np.inf, dtype)) - scale).astype(
-        np.float64  # precision-ok: NumPy ULPs widened for the host residual check
+        np.float64  # precision-ok: PREC-3 NumPy ULPs widened for host residual check
     )
     expected = (
         np.asarray(origin, np.float64) + np.asarray(indices, np.float64) * spacing

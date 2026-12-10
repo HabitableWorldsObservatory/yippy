@@ -17,10 +17,9 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-import jax
 import numpy as np
 from hwoutils.constants import m2nm
-from hwoutils.precision import require_float64
+from hwoutils.precision import host_build, require_float64
 
 from yippy.sinc.admission import MIRROR_TOLERANCE, judge_checks
 from yippy.sinc.evidence import AdmissionRefused, reason_names
@@ -587,8 +586,7 @@ def main(argv=None):
     args = _parser().parse_args(argv)
     try:
         if args.command == "validate":
-            with jax.enable_x64():  # precision-ok: CLI startup for reference validation
-                report = validate(args.directory, args.product, args.level)
+            report = host_build(validate, args.directory, args.product, args.level)
             print(
                 json.dumps(report.to_dict(), indent=2)
                 if args.json

@@ -7,7 +7,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
-from hwoutils.precision import float_dtype, like
+from hwoutils.precision import float_dtype, host_build, like
 from scipy.fft import next_fast_len
 
 from ._jax_funcs import (
@@ -249,6 +249,23 @@ def _read_plan(backend):
     return read
 
 
+def _build_read_parts(backend, grid):
+    xg, yg = grid.coordinates()
+    xs, ys = np.asarray(xg, np.float64).ravel(), np.asarray(yg, np.float64).ravel()
+    read = jax.jit(jax.vmap(_read_plan(backend)))
+    parts = [
+        [
+            np.asarray(a)
+            for a in read(
+                jnp.asarray(xs[i : i + _PLAN_CHUNK]),
+                jnp.asarray(ys[i : i + _PLAN_CHUNK]),
+            )
+        ]
+        for i in range(0, xs.size, _PLAN_CHUNK)
+    ]
+    return xs, ys, parts
+
+
 def _blend_plan(backend, grid, valid, itemsize):
     """Neighbors, weights and shifts of every source read, grouped by table row.
 
@@ -258,20 +275,7 @@ def _blend_plan(backend, grid, valid, itemsize):
     npix = backend.flat_psfs.shape[-1]
     out_shape = tuple(backend.flat_psfs.shape[-2:])
     xsym, ysym = bool(backend.x_symmetric), bool(backend.y_symmetric)
-    with jax.enable_x64():  # precision-ok: host plan fixes source shift groups
-        xg, yg = grid.coordinates()
-        xs, ys = np.asarray(xg, np.float64).ravel(), np.asarray(yg, np.float64).ravel()
-        read = jax.jit(jax.vmap(_read_plan(backend)))
-        parts = [
-            [
-                np.asarray(a)
-                for a in read(
-                    jnp.asarray(xs[i : i + _PLAN_CHUNK]),
-                    jnp.asarray(ys[i : i + _PLAN_CHUNK]),
-                )
-            ]
-            for i in range(0, xs.size, _PLAN_CHUNK)
-        ]
+    xs, ys, parts = host_build(_build_read_parts, backend, grid)
     node, weight, shift_x, shift_y = (
         np.concatenate(c) for c in zip(*parts, strict=True)
     )

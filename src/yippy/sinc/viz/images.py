@@ -2,8 +2,8 @@
 
 from dataclasses import replace
 
-import jax
 import numpy as np
+from hwoutils.precision import host_build
 from matplotlib.patches import Circle
 from matplotlib.ticker import FuncFormatter
 from optixstuff.grids import PixelGrid
@@ -106,6 +106,10 @@ def plot_read(
     return replace(result, update=update)
 
 
+def _source_disk_coordinates(grid):
+    return tuple(map(np.asarray, grid.coordinates()))
+
+
 def plot_residual(
     read,
     truth,
@@ -165,8 +169,7 @@ def plot_residual(
     ep = _require.eyepiece()
     grid = _display_grid(data.shape, pixscale_lod, pixels)
     # Keep source-disk membership in the static grid's host precision.
-    with jax.enable_x64():  # precision-ok: host source-disk mask geometry
-        x, y = map(np.asarray, grid.coordinates())
+    x, y = host_build(_source_disk_coordinates, grid)
 
     def resolve(values, reference, point):
         if values.shape != data.shape or reference.shape != data.shape:
