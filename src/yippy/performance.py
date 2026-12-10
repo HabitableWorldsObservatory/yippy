@@ -6,11 +6,10 @@ import warnings
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.numerics import eps
-from hwoutils.precision import like
+from hwoutils.precision import host_build, like
 from optixstuff.grids import Image
 from optixstuff.performance import (
     CORE_WINDOW_LOD,
@@ -82,6 +81,10 @@ class _OffAxisPosition:
     py: float  # nominal y position in the image, including subpixel phase
 
 
+def _aperture_center(grid, x, y):
+    return grid.unit_to_pixel(x, y)
+
+
 def _iter_xaxis_positions(coro: _YIPData):
     """Yield :class:`_OffAxisPosition` for each valid x-offset (y ~= 0).
 
@@ -105,8 +108,7 @@ def _iter_xaxis_positions(coro: _YIPData):
         planet_image = coro.offax.get_psf_by_offset_idx(i, y_idx)
         if planet_image is None:
             continue
-        with jax.enable_x64():  # precision-ok: host aperture-center transform
-            px, py = coro.offax.grid.unit_to_pixel(x_lod_val, y_lod_val)
+        px, py = host_build(_aperture_center, coro.offax.grid, x_lod_val, y_lod_val)
         px, py = float(px), float(py)
         yield _OffAxisPosition(separation=r, image=planet_image, px=px, py=py)
 
