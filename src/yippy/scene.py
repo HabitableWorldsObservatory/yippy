@@ -221,7 +221,7 @@ def _plan_operands(backend):
     The ``switches`` tuple is static to the jitted reader and carries the pixel
     scale, so a product with a new pixel scale compiles the reader once more.
     """
-    scale = float(backend.pixel_scale_arcsec.value)
+    scale = float(backend.pixel_scale_lod.value)
     xsym, ysym = bool(backend.x_symmetric), bool(backend.y_symmetric)
     if backend.type == "1d":
         offsets = tuple(

@@ -115,7 +115,7 @@ def get_near_inds_offsets_1D(
 def create_avg_psf_1D(
     x: float,
     y: float,
-    pixel_scale_arcsec: float,
+    pixel_scale_lod: float,
     x_offsets: jnp.ndarray,
     y_offsets: jnp.ndarray,
     x_grid: jnp.ndarray,
@@ -127,7 +127,7 @@ def create_avg_psf_1D(
     Args:
         x: X position of the source, in the same unit as ``x_offsets``.
         y: Y position of the source, in the same unit as ``y_offsets``.
-        pixel_scale_arcsec: Pixel scale, in the unit of the offsets per pixel.
+        pixel_scale_lod: Pixel scale in lambda/D per pixel.
         x_offsets: Sorted 1D array of tabulated x offsets.
         y_offsets: Sorted 1D array of tabulated y offsets.
         x_grid: The x pixel-index grid used to mask the shifted PSFs.
@@ -147,7 +147,7 @@ def create_avg_psf_1D(
 
     near_psfs = reshaped_psfs[near_inds[:, 0], near_inds[:, 1]]
 
-    near_shifts = (jnp.array([_x, _y]) - near_offsets) / pixel_scale_arcsec
+    near_shifts = (jnp.array([_x, _y]) - near_offsets) / pixel_scale_lod
     near_diffs = jnp.linalg.norm(near_shifts, axis=1)
     sigma = 0.25
     # Adding a small value to avoid division by zero
@@ -186,7 +186,7 @@ def create_avg_psf_1D(
 def create_avg_psf_2DQ(
     x: float,
     y: float,
-    pixel_scale_arcsec: float,
+    pixel_scale_lod: float,
     x_offsets: jnp.ndarray,
     y_offsets: jnp.ndarray,
     x_grid: jnp.ndarray,
@@ -198,7 +198,7 @@ def create_avg_psf_2DQ(
     Args:
         x: X position of the source, in the same unit as ``x_offsets``.
         y: Y position of the source, in the same unit as ``y_offsets``.
-        pixel_scale_arcsec: Pixel scale, in the unit of the offsets per pixel.
+        pixel_scale_lod: Pixel scale in lambda/D per pixel.
         x_offsets: Sorted 1D array of tabulated x offsets.
         y_offsets: Sorted 1D array of tabulated y offsets.
         x_grid: The x pixel-index grid used to mask the shifted PSFs.
@@ -218,7 +218,7 @@ def create_avg_psf_2DQ(
 
     near_psfs = reshaped_psfs[near_inds[:, 0], near_inds[:, 1]]
 
-    near_shifts = (jnp.array([_x, _y]) - near_offsets) / pixel_scale_arcsec
+    near_shifts = (jnp.array([_x, _y]) - near_offsets) / pixel_scale_lod
     near_diffs = jnp.linalg.norm(near_shifts, axis=1)
     sigma = 0.25
     # Adding a small value to avoid division by zero
@@ -440,41 +440,39 @@ def convert_xy_2D(x, y):
     return x, y
 
 
-def basic_shift_val(input_val, converted_val, pixel_scale_arcsec):
+def basic_shift_val(input_val, converted_val, pixel_scale_lod):
     """Calculates the shift in pixels for a basic shift.
 
     Args:
         input_val: Requested coordinate.
         converted_val: Coordinate of the tabulated PSF, in the unit of
             ``input_val``.
-        pixel_scale_arcsec: Pixel scale, in the unit of the coordinates per
-            pixel.
+        pixel_scale_lod: Pixel scale in lambda/D per pixel.
 
     Returns:
         The shift, in pixels, from the tabulated position to the requested one.
     """
-    return (input_val - converted_val) / pixel_scale_arcsec
+    return (input_val - converted_val) / pixel_scale_lod
 
 
-def sym_shift_val(input_val, converted_val, pixel_scale_arcsec):
+def sym_shift_val(input_val, converted_val, pixel_scale_lod):
     """Calculates the shift in pixels for a symmetric shift.
 
     Args:
         input_val: Requested coordinate; its sign selects the mirrored side.
         converted_val: Coordinate of the tabulated PSF on the positive side, in
             the unit of ``input_val``.
-        pixel_scale_arcsec: Pixel scale, in the unit of the coordinates per
-            pixel.
+        pixel_scale_lod: Pixel scale in lambda/D per pixel.
 
     Returns:
         The shift, in pixels, from the signed tabulated position to the
         requested one.
     """
     sign = jnp.where(input_val >= 0, 1.0, -1.0)
-    return (input_val - sign * converted_val) / pixel_scale_arcsec
+    return (input_val - sign * converted_val) / pixel_scale_lod
 
 
-def x_basic_shift(input_val, converted_val, PSF, pixel_scale_arcsec):
+def x_basic_shift(input_val, converted_val, PSF, pixel_scale_lod):
     """Shifts the PSF to the specified x position.
 
     Args:
@@ -482,17 +480,16 @@ def x_basic_shift(input_val, converted_val, PSF, pixel_scale_arcsec):
         converted_val: x coordinate of the tabulated PSF, in the unit of
             ``input_val``.
         PSF: The tabulated PSF image, shape (height, width).
-        pixel_scale_arcsec: Pixel scale, in the unit of the coordinates per
-            pixel.
+        pixel_scale_lod: Pixel scale in lambda/D per pixel.
 
     Returns:
         The PSF shifted along x, same shape as ``PSF``.
     """
-    shift = basic_shift_val(input_val, converted_val, pixel_scale_arcsec)
+    shift = basic_shift_val(input_val, converted_val, pixel_scale_lod)
     return fft_shift_x(PSF, shift)
 
 
-def y_basic_shift(input_val, converted_val, PSF, pixel_scale_arcsec):
+def y_basic_shift(input_val, converted_val, PSF, pixel_scale_lod):
     """Shifts the PSF to the specified y position.
 
     Args:
@@ -500,17 +497,16 @@ def y_basic_shift(input_val, converted_val, PSF, pixel_scale_arcsec):
         converted_val: y coordinate of the tabulated PSF, in the unit of
             ``input_val``.
         PSF: The tabulated PSF image, shape (height, width).
-        pixel_scale_arcsec: Pixel scale, in the unit of the coordinates per
-            pixel.
+        pixel_scale_lod: Pixel scale in lambda/D per pixel.
 
     Returns:
         The PSF shifted along y, same shape as ``PSF``.
     """
-    shift = basic_shift_val(input_val, converted_val, pixel_scale_arcsec)
+    shift = basic_shift_val(input_val, converted_val, pixel_scale_lod)
     return fft_shift_y(PSF, shift)
 
 
-def x_symmetric_shift(input_val, converted_val, PSF, pixel_scale_arcsec):
+def x_symmetric_shift(input_val, converted_val, PSF, pixel_scale_lod):
     """Shifts the PSF to the specified position assuming symmetry about x=0.
 
     Args:
@@ -518,8 +514,7 @@ def x_symmetric_shift(input_val, converted_val, PSF, pixel_scale_arcsec):
         converted_val: x coordinate of the tabulated PSF on the positive side,
             in the unit of ``input_val``.
         PSF: The tabulated PSF image, shape (height, width).
-        pixel_scale_arcsec: Pixel scale, in the unit of the coordinates per
-            pixel.
+        pixel_scale_lod: Pixel scale in lambda/D per pixel.
 
     Returns:
         The PSF, mirrored when ``input_val`` is negative and shifted along
@@ -529,12 +524,12 @@ def x_symmetric_shift(input_val, converted_val, PSF, pixel_scale_arcsec):
     _PSF = jnp.where(input_val < 0, jnp.fliplr(PSF), PSF)
 
     # Calculate the distance to shift the PSF
-    shift = sym_shift_val(input_val, converted_val, pixel_scale_arcsec)
+    shift = sym_shift_val(input_val, converted_val, pixel_scale_lod)
     # Apply the shift
     return fft_shift_x(_PSF, shift)
 
 
-def y_symmetric_shift(input_val, converted_val, PSF, pixel_scale_arcsec):
+def y_symmetric_shift(input_val, converted_val, PSF, pixel_scale_lod):
     """Shifts the PSF to the specified position assuming symmetry about y=0.
 
     Args:
@@ -542,8 +537,7 @@ def y_symmetric_shift(input_val, converted_val, PSF, pixel_scale_arcsec):
         converted_val: y coordinate of the tabulated PSF on the positive side,
             in the unit of ``input_val``.
         PSF: The tabulated PSF image, shape (height, width).
-        pixel_scale_arcsec: Pixel scale, in the unit of the coordinates per
-            pixel.
+        pixel_scale_lod: Pixel scale in lambda/D per pixel.
 
     Returns:
         The PSF, mirrored when ``input_val`` is negative and shifted along
@@ -553,7 +547,7 @@ def y_symmetric_shift(input_val, converted_val, PSF, pixel_scale_arcsec):
     _PSF = jnp.where(input_val < 0, jnp.flipud(PSF), PSF)
 
     # Get the distance to shift the PSF
-    shift = sym_shift_val(input_val, converted_val, pixel_scale_arcsec)
+    shift = sym_shift_val(input_val, converted_val, pixel_scale_lod)
     # Apply the shift
     return fft_shift_y(_PSF, shift)
 
@@ -636,7 +630,7 @@ def _blend_windows(spec, weights, shift_x, shift_y, n_pad, shape):
 def separable_read_plan(
     x,
     y,
-    pixel_scale_arcsec,
+    pixel_scale_lod,
     x_offsets,
     y_offsets,
     offset_to_flat_idx,
@@ -654,7 +648,7 @@ def separable_read_plan(
     Args:
         x: X position of the source, in the same unit as ``x_offsets``.
         y: Y position of the source, in the same unit as ``y_offsets``.
-        pixel_scale_arcsec: Pixel scale, in the unit of the offsets per pixel.
+        pixel_scale_lod: Pixel scale in lambda/D per pixel.
         x_offsets: Sorted 1D array of unique tabulated x offsets.
         y_offsets: Sorted 1D array of unique tabulated y offsets.
         offset_to_flat_idx: 2D integer array mapping (x index, y index) to the
@@ -745,15 +739,15 @@ def separable_read_plan(
     # fractional Nyquist shifts agree with quarter-datacube reconstruction.
     query_x = jnp.where(x < 0, -x, x) if x_symmetric else x
     query_y = jnp.where(y < 0, -y, y) if y_symmetric else y
-    shift_x = (query_x - offsets[:, 0]) / pixel_scale_arcsec
-    shift_y = (query_y - offsets[:, 1]) / pixel_scale_arcsec
+    shift_x = (query_x - offsets[:, 0]) / pixel_scale_lod
+    shift_y = (query_y - offsets[:, 1]) / pixel_scale_lod
     return flat_indices, weights, shift_x, shift_y
 
 
 def synthesize_psf_separable(
     x,
     y,
-    pixel_scale_arcsec,
+    pixel_scale_lod,
     flat_psfs,
     x_offsets,
     y_offsets,
@@ -782,7 +776,7 @@ def synthesize_psf_separable(
             X coordinate in lambda/D.
         y:
             Y coordinate in lambda/D.
-        pixel_scale_arcsec:
+        pixel_scale_lod:
             Pixel scale in lambda/D per pixel.
         flat_psfs:
             Flat array of PSFs with shape (N_psfs, H, W).
@@ -811,7 +805,7 @@ def synthesize_psf_separable(
     flat_indices, weights, shift_x, shift_y = separable_read_plan(
         x,
         y,
-        pixel_scale_arcsec,
+        pixel_scale_lod,
         x_offsets,
         y_offsets,
         offset_to_flat_idx,
@@ -885,7 +879,7 @@ def _angular_bracket(theta_q, theta_n, member):
 def idw_read_plan(
     x,
     y,
-    pixel_scale_arcsec,
+    pixel_scale_lod,
     flat_x_offsets,
     flat_y_offsets,
     x_symmetric,
@@ -914,7 +908,7 @@ def idw_read_plan(
     Args:
         x: X position of the source, in the same unit as ``flat_x_offsets``.
         y: Y position of the source, in the same unit as ``flat_y_offsets``.
-        pixel_scale_arcsec: Pixel scale, in the unit of the offsets per pixel.
+        pixel_scale_lod: Pixel scale in lambda/D per pixel.
         flat_x_offsets: x offsets of all tabulated nodes, one per node.
         flat_y_offsets: y offsets of all tabulated nodes, one per node.
         x_symmetric: Whether the response is symmetric about x=0.
@@ -969,15 +963,15 @@ def idw_read_plan(
     # boundary; post-interpolation reflection makes quarter storage exact.
     query_x = jnp.where(x < 0, -x, x) if x_symmetric else x
     query_y = jnp.where(y < 0, -y, y) if y_symmetric else y
-    shift_x = (query_x - flat_x_offsets[inds]) / pixel_scale_arcsec
-    shift_y = (query_y - flat_y_offsets[inds]) / pixel_scale_arcsec
+    shift_x = (query_x - flat_x_offsets[inds]) / pixel_scale_lod
+    shift_y = (query_y - flat_y_offsets[inds]) / pixel_scale_lod
     return inds, weights, shift_x, shift_y
 
 
 def synthesize_psf_idw(
     x,
     y,
-    pixel_scale_arcsec,
+    pixel_scale_lod,
     flat_psfs,
     flat_x_offsets,
     flat_y_offsets,
@@ -998,7 +992,7 @@ def synthesize_psf_idw(
     Args:
         x: X position of the source, in the same unit as ``flat_x_offsets``.
         y: Y position of the source, in the same unit as ``flat_y_offsets``.
-        pixel_scale_arcsec: Pixel scale, in the unit of the offsets per pixel.
+        pixel_scale_lod: Pixel scale in lambda/D per pixel.
         flat_psfs: Tabulated PSFs, shape (N_psfs, H, W).
         flat_x_offsets: x offsets of the nodes, one per PSF.
         flat_y_offsets: y offsets of the nodes, one per PSF.
@@ -1017,7 +1011,7 @@ def synthesize_psf_idw(
     inds, weights, shift_x, shift_y = idw_read_plan(
         x,
         y,
-        pixel_scale_arcsec,
+        pixel_scale_lod,
         flat_x_offsets,
         flat_y_offsets,
         x_symmetric,

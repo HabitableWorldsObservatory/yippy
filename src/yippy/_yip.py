@@ -141,7 +141,6 @@ class _YIPData:
         self.curves_by_rule = {}
 
         self.header = package.header.stellar_intensity
-        self.pixel_scale_arcsec = self.header.pixscale
         self.frac_obscured = self.header.obscured
         self.stellar_intens = StellarIntens(package)
         self.offaxis_header = (
@@ -171,21 +170,17 @@ class _YIPData:
         )
 
         self.grid = self.offax.grid
+        self.pixel_scale_lod = self.offax.pixel_scale_lod
         self.leakage_rule = resolve_leakage_rule(leakage_rule, self.offax.type)
 
         if delivery is not None:
             self.stellar_header = self.header
-            self.stellar_pixel_scale_arcsec = self.header.pixscale
+            self.stellar_pixel_scale_lod = self.header.pixscale
             self.offaxis_header = delivery.header
-            self.pixel_scale_arcsec = self.offax.pixel_scale_arcsec
             self.sky_header = package.header.sky_transmission
 
-        # Update pixel_scale_arcsec if downsampling was applied
-        if downsample_shape is not None:
-            self.pixel_scale_arcsec = self.offax.pixel_scale_arcsec
-
         # Check the realized sampling once, including when curves load from cache.
-        pixel_scale_lod = float(self.pixel_scale_arcsec.value)
+        pixel_scale_lod = float(self.pixel_scale_lod.value)
         if pixel_scale_lod > 0.5:
             warnings.warn(
                 f"PSF pixel scale {pixel_scale_lod:g} lambda/D per pixel exceeds "

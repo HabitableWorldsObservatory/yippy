@@ -65,8 +65,8 @@ def test_default_curve_calls_return_data(curves, tmp_path, monkeypatch):
     assert not hasattr(performance, "plot_performance_curve")
 
 
-def test_viz_optional_import():
-    """Fails if importing base or viz eagerly loads plotting dependencies.
+def test_viz_optional_import(tmp_path):
+    """Fails if importing base or viz writes files or loads plotting dependencies.
 
     Basis: mutation; blocked optional modules must allow both imports and
     produce the actionable extra hint only at the drawing boundary.
@@ -84,7 +84,8 @@ except ImportError as exc:
 else:
     raise AssertionError('drawing must require the optional extra')
 """
-    subprocess.run([sys.executable, "-c", code], check=True, timeout=5)
+    subprocess.run([sys.executable, "-c", code], cwd=tmp_path, check=True, timeout=5)
+    assert list(tmp_path.iterdir()) == []
 
 
 # tol_colors 2.2.0 builds colormaps with the pending-deprecated set_bad API.

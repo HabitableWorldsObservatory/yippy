@@ -1,5 +1,6 @@
 """Dynamic fixed-product backend for versioned intensity deliveries."""
 
+import warnings
 from typing import Any
 
 import astropy.units as u
@@ -130,9 +131,19 @@ class DeliveryBackend(eqx.Module):
         self.product_identity = delivery.manifest_sha256 + ":" + delivery.plane["id"]
 
     @property
-    def pixel_scale_arcsec(self):
-        """Compatibility pitch in reference lambda/D per pixel."""
+    def pixel_scale_lod(self):
+        """Detector pitch in reference lambda/D per pixel."""
         return self.pitch_lod * lod / u.pix
+
+    @property
+    def pixel_scale_arcsec(self):
+        """Deprecated alias for pixel_scale_lod, in lambda/D per pixel."""
+        warnings.warn(
+            "pixel_scale_arcsec is deprecated. Use pixel_scale_lod (lambda/D/pixel).",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self.pixel_scale_lod
 
     @property
     def max_offset_in_image(self):

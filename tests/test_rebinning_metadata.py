@@ -3,14 +3,20 @@
 import copy
 
 import astropy.io.fits as fits
+import astropy.units as u
 import numpy as np
+import pytest
+from lod_unit import lod
 from optixstuff.grids import Frame, PixelGrid
 
 from yippy._offax import OffAx
 
 
 def test_rebinning_transforms_optical_center(tmp_path):
-    """The input optical center at index 3.5 maps to index 1.5 in 2x bins."""
+    """Fails if 2x bins lose the optical center or the lambda/D pitch.
+
+    The center moves from index 3.5 to 1.5 and the pitch doubles exactly.
+    """
     fits.writeto(tmp_path / "psfs.fits", np.ones((4, 8, 8)))
     fits.writeto(
         tmp_path / "offsets.fits",
@@ -26,6 +32,9 @@ def test_rebinning_transforms_optical_center(tmp_path):
     )
     assert offax.grid.center_x == 1.5
     assert offax.grid.center_y == 1.5
+    assert offax.pixel_scale_lod == 0.2 * lod / u.pix
+    with pytest.warns(DeprecationWarning, match="pixel_scale_lod"):
+        assert offax.pixel_scale_arcsec == offax.pixel_scale_lod
 
 
 def test_optical_center_axes_are_not_transposed(tmp_path):

@@ -1,4 +1,4 @@
-"""Logging module."""
+"""Applications can attach their own handlers to logging.getLogger("yippy")."""
 
 import logging
 from typing import ClassVar
@@ -68,12 +68,13 @@ class ColorFormatter(logging.Formatter):
         return f"{ColorCodes.LIB}\033[48;5;16m[{lib_name}]\033[0m {color}{log}"
 
 
-logger = logging.getLogger(f"{lib_name}")
+logger = logging.getLogger(lib_name)
+logger.addHandler(logging.NullHandler())
 
+# Optional handlers for applications that use the original log formats.
 shell_handler = logging.StreamHandler()
-file_handler = logging.FileHandler("debug.log")
+file_handler = logging.FileHandler("debug.log", delay=True)
 
-logger.setLevel(logging.DEBUG)
 shell_handler.setLevel(logging.INFO)
 file_handler.setLevel(logging.DEBUG)
 
@@ -87,8 +88,3 @@ file_formatter = logging.Formatter(file_fmt)
 
 shell_handler.setFormatter(shell_formatter)
 file_handler.setFormatter(file_formatter)
-
-logger.addHandler(shell_handler)
-logger.addHandler(file_handler)
-
-logger.propagate = True

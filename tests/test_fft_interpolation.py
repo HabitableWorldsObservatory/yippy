@@ -107,7 +107,7 @@ class TestDarkHoleContrast:
         significant artifacts that would artificially brighten the dark hole
         region compared to the PSFs at the original grid points.
         """
-        pixel_scale_arcsec = float(offax.grid.step)
+        pixel_scale_lod = float(offax.grid.step)
 
         # Pick a midpoint between two grid points
         mid_idx = len(grid_offsets) // 2
@@ -125,7 +125,7 @@ class TestDarkHoleContrast:
         ny, nx = interp_psf.shape
         cy, cx = ny // 2, nx // 2
         yy, xx = np.mgrid[:ny, :nx]
-        rr = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2) * pixel_scale_arcsec
+        rr = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2) * pixel_scale_lod
 
         annulus = (rr >= 3.0) & (rr <= 10.0)
         if not np.any(annulus):
