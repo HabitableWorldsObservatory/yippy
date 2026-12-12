@@ -312,7 +312,12 @@ def _blend_plan(backend, grid, valid, itemsize):
         [np.bincount(term, frac[:, a]) / count for a in range(2)], axis=1
     )
     disp = np.stack((whole_y, whole_x), axis=1).astype(int)
-    span = int((disp.max(axis=0) - disp.min(axis=0)).max())
+    # Zero is included so a lone live shift still leaves room: the unwrapped
+    # image extends npix + |shift| along an axis, and a smaller FFT wraps the
+    # light that leaves the stamp back into it.
+    span = int(
+        (np.maximum(disp.max(axis=0), 0) - np.minimum(disp.min(axis=0), 0)).max()
+    )
     n_fft = int(next_fast_len(npix + span, real=True))
     order = np.argsort(term, kind="stable")
     start = np.concatenate(([0], np.cumsum(count)[:-1]))
