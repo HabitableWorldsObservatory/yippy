@@ -299,18 +299,17 @@ def test_construction_refusals(tone_full):
         sc.SceneRenderer(lean, 0, points)
 
 
-@pytest.mark.float64_only(reason="Finite differences at a 1e-6 step")
-@pytest.mark.medium(reason="reverse-mode compile of the render, 4 s")
-def test_gradients_through_the_render(tone_quadrant):
+@pytest.mark.medium(reason="forward and reverse render derivatives")
+def test_gradients_through_the_render(tone_quadrant, precision):
     """Fails if flux or position gradients are wrong, or NaN on a refused render.
 
-    Positions sit away from stencil switch points, where the read is smooth;
-    reverse-mode gradients must match central differences. A refused render
+    Both signed zeros lie inside cells of the odd-tap reflected grid.
+    Both AD modes must match central differences. A refused render
     returns NaN values but finite (zero) gradients, because refused lanes are
     evaluated at a safe substitute position.
     """
     reader = tone_quadrant["reader"]
-    points = jnp.array([[0.07, -0.05], [0.71, 0.52], [-1.13, 0.9]])
+    points = jnp.array([[0.0, -0.05], [0.71, -0.0], [-1.13, 0.9]])
     flux = jnp.array([1.0, 0.6, 1.7])
     renderer = sc.SceneRenderer(reader, 0, points)
     weights = jax.random.uniform(jax.random.key(3), (6, 5))
@@ -319,9 +318,20 @@ def test_gradients_through_the_render(tone_quadrant):
     def score(positions, amounts):
         return jnp.sum(weights * renderer.render_points(positions, amounts).intensity)
 
-    check_grads(score, (points, flux), order=1, modes=["rev"], eps=1e-6, rtol=1e-5)
+    # Balance rounding in the sum of 30 pixels against O(step**2) error.
+    step, tol = (0.002, 0.002) if precision == np.float32 else (1e-6, 1e-5)
+    check_grads(
+        score,
+        (points, flux),
+        order=1,
+        modes=("fwd", "rev"),
+        eps=step,
+        rtol=tol,
+        atol=tol,
+    )
     gradient = jax.grad(score, argnums=(0, 1))(points.at[0, 0].set(7.0), flux)
-    assert all(bool(jnp.all(jnp.isfinite(g))) for g in gradient)
+    for g in gradient:
+        np.testing.assert_array_equal(g, 0.0)
 
 
 @pytest.mark.float64_only(reason="Float64 reference accumulation from float32 storage")
