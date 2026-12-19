@@ -23,7 +23,7 @@ to the peak-connected region.
 import astropy.io.fits as pyfits
 import numpy as np
 import pytest
-from conftest import REFERENCE_DATA_REQUIRED
+from conftest import SHIPPED_RATIO
 from optixstuff.apertures import HalfMaximum
 from optixstuff.performance import performance_curves
 from scipy.interpolate import PchipInterpolator
@@ -238,26 +238,6 @@ def fourier_upsampled_core(psf, pixel_lod, ratio, factor):
     # The inverse transform of the padded spectrum carries 1 / factor^2, so
     # each fine cell already holds its share of the pixel's light.
     return above.sum() * (pixel_lod / factor) ** 2, fine[above].sum()
-
-
-SHIPPED_RATIO = 0.3
-
-
-@pytest.fixture(scope="module")
-def shipped_trunc_coro():
-    """The shipped AAVC package at truncation ratio 0.3, or a skip that says why."""
-    from yippy import fetch_yip
-
-    try:
-        yip_path = fetch_yip("eac1_aavc_2d")
-    except Exception as exc:
-        message = (
-            f"data-absent: eac1_aavc_2d is not cached and could not be fetched ({exc})"
-        )
-        if REFERENCE_DATA_REQUIRED:
-            pytest.fail(message)
-        pytest.skip(message)
-    return open_yip(yip_path).prepare(rules=(HalfMaximum(SHIPPED_RATIO),))
 
 
 @pytest.mark.parametrize("separation_lod", (3.3, 4.7, 6.1, 9.4))

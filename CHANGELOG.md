@@ -1,5 +1,14 @@
 # Changelog
 
+## [4.0.1](https://github.com/HabitableWorldsObservatory/yippy/compare/v4.0.0...v4.0.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **scene:** size the masked blend FFT so a lone shift cannot wrap light into the stamp ([7d833a4](https://github.com/HabitableWorldsObservatory/yippy/commit/7d833a46a5d8c68c606f57933f221e15dc72924a))
+* **sinc:** preserve signed-zero tangents and Kaiser-Bessel edge curvature ([2dea434](https://github.com/HabitableWorldsObservatory/yippy/commit/2dea43439df544406991658e173621906243e487))
+* **yippy:** build host float64 transforms through hwoutils.host_build and fix the PREC-3 waiver ([3698e54](https://github.com/HabitableWorldsObservatory/yippy/commit/3698e54903919a29de312419a7c8f9ffca5e8e01))
+
 ## [4.0.0](https://github.com/HabitableWorldsObservatory/yippy/compare/v3.0.0...v4.0.0) (2026-11-28)
 
 

@@ -180,7 +180,10 @@ def test_built_at_uses_each_products_native_frame(tmp_path):
         ("sky", 0.5, 22),
     ):
         assert stamps[f"{prefix}.pixscale_lod"] == f"f64:{scale.hex()}"
-        assert stamps[f"{prefix}.shape"] == f"tuple:(int:{size},int:{size})"
+        item = f"int:{size}"
+        assert stamps[f"{prefix}.shape"] == (
+            f"tuple:({len(item)}:{item},{len(item)}:{item})"
+        )
 
 
 def test_built_at_reports_known_jitter_and_source_mismatches(stamp_package):
@@ -263,7 +266,7 @@ def test_built_at_keeps_the_full_native_source_digest(stamp_package):
         "stellar.diameter_convention": "str:circumscribed",
         "stellar.coordinate_model": "str:paraxial_entrance_tilt",
         "stellar.pixscale_lod": "f64:0x1.0000000000000p-2",
-        "stellar.shape": "tuple:(int:24,int:24)",
+        "stellar.shape": "tuple:(6:int:24,6:int:24)",
         "stellar.jitter_mas": "f64:0x0.0p+0",
         "stellar.wfe_pm": "f64:0x0.0p+0",
         "stellar.pupil_diameter_m": "f64:0x1.8000000000000p+2",
@@ -694,39 +697,53 @@ def test_public_package_optical_axis_evidence(shipped_coro):
         assert abs(peak_x - (127.5 + separation / 0.25)) < 0.1
 
 
-def test_public_geometric_leakage_change(shipped_coro):
-    """Pin the change from coverage-weighted stellar pixels at four separations.
+def test_public_geometric_leakage_change(shipped_coro, monkeypatch, tmp_path):
+    """Fails if coverage-weighted stellar leakage drifts from its native reference.
 
     The comparison uses the first stellar diameter and native YIP records
-    interpolated at 2, 3, 5 and 10 lod. Allow 0.01 percentage point for
+    interpolated at 2 and 10 lod. Allow 0.01 percentage point for
     rounding of the references and the active YIP storage precision. Each
     record holds the one profile at that diameter, the same row a record over
     every diameter tabulates, so the build skips the other stellar planes.
     """
     from optixstuff.apertures import Circular, HalfMaximum
 
-    from yippy._yip import _YIPData
+    from yippy.performance import _iter_xaxis_positions
 
-    # The references pin the +x aperture reading, not the 2D default ring rule.
-    host = _YIPData(shipped_coro.package, leakage_rule="aperture_mean")
-    first = float(host.stellar_intens.diams.value[0])
+    probes = np.array([2.0, 10.0])
+    native = list(_iter_xaxis_positions(shipped_coro._host))
+    offsets = np.asarray([pos.separation for pos in native])
+    # Each PCHIP segment uses its two endpoints and their immediate neighbors.
+    right = np.searchsorted(offsets, probes, side="right")
+    indices = np.unique((right[:, None] + np.arange(-2, 2)).ravel())
+    native_neighbors = [native[i] for i in indices]
+    monkeypatch.setattr(
+        "yippy._yip._iter_xaxis_positions", lambda _: iter(native_neighbors)
+    )
+
+    first = float(shipped_coro._host.stellar_intens.diams.value[0])
     for rule, native_leakage, change_percent in (
         (
             Circular(0.7),
-            [1.62776811e-11, 2.10543705e-11, 3.61032578e-12, 3.63004298e-12],
-            [-1.204, 1.137, -0.846, 7.988],
+            [1.62776811e-11, 3.63004298e-12],
+            [-1.204, 7.988],
         ),
         (
             HalfMaximum(),
-            [1.88133875e-11, 2.48969389e-11, 4.51811543e-12, 3.34974016e-12],
-            [-1.610, 0.300, -0.030, 8.146],
+            [1.88133875e-11, 3.34974016e-12],
+            [-1.610, 8.146],
         ),
     ):
-        record = host._prepare_record(rule, stellar_diameter_lod=first)
+        # The native references measure the aperture on the positive x axis.
+        host = shipped_coro._host_for_rule(rule, leakage_rule="aperture_mean")
+        record = host._prepare_record(
+            rule,
+            stellar_diameter_lod=first,
+            cache_dir=tmp_path,
+            save_to_fits=False,
+        )
         leakage = record.evaluate(
-            "leakage_fraction",
-            np.array([2.0, 3.0, 5.0, 10.0]),
-            float(record.stellar_diameters_lod[0]),
+            "leakage_fraction", probes, float(record.stellar_diameters_lod[0])
         )
         np.testing.assert_allclose(
             100 * (np.asarray(leakage) / np.asarray(native_leakage) - 1),

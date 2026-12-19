@@ -19,12 +19,12 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from conftest import REFERENCE_DATA_REQUIRED
 from hwoutils.numerics import eps
 from optixstuff.performance import circular_aperture
 from scipy.interpolate import RectBivariateSpline
 
 from yippy import open_yip
+from yippy._yip import _YIPData
 from yippy.performance import stellar_intensity_curves
 
 # Separations (lambda/D) and stellar diameters (lambda/D) probed on the
@@ -78,24 +78,6 @@ def relative_errors(coro, diameter_lod, separations_lod):
         dtype=np.float64,
     )
     return np.abs(curve / reference - 1.0), reference
-
-
-@pytest.fixture(scope="module", params=["usort_offaxis_ovc", "eac1_aavc_2d"])
-def shipped(request):
-    """A shipped package, or a skip that says why it is absent."""
-    from yippy import fetch_yip
-
-    try:
-        path = fetch_yip(request.param)
-    except Exception as exc:
-        message = (
-            f"data-absent: {request.param} is not cached and could not be "
-            f"fetched ({exc})"
-        )
-        if REFERENCE_DATA_REQUIRED:
-            pytest.fail(message)
-        pytest.skip(message)
-    return open_yip(path).prepare()
 
 
 @pytest.mark.parametrize("diameter_lod", DIAMETERS_LOD)
@@ -475,21 +457,9 @@ RECORD_SEPARATIONS_LOD = np.array([2.86, 5.30, 8.27, 11.27])
 
 
 @pytest.fixture(scope="module")
-def eac1_curves():
-    """The measured vortex product and its curves record, or a data-absent skip."""
-    from yippy import fetch_yip
-
-    try:
-        path = fetch_yip("eac1_aavc_2d")
-    except Exception as exc:
-        message = (
-            f"data-absent: eac1_aavc_2d is not cached and could not be fetched ({exc})"
-        )
-        if REFERENCE_DATA_REQUIRED:
-            pytest.fail(message)
-        pytest.skip(message)
-    coro = open_yip(path).prepare()
-    return coro, coro.curves()
+def eac1_curves(shipped_coro):
+    """The measured vortex product and its curves record."""
+    return shipped_coro, shipped_coro.curves()
 
 
 @partial(jax.jit, static_argnames=("half_width",))
@@ -590,15 +560,15 @@ def test_record_gradient_in_the_stellar_diameter(eac1_curves):
     assert grad != 0.0
 
 
-def test_one_profile_record_refuses_another_star(eac1_curves):
+def test_one_profile_record_refuses_another_star(synthetic_1d, tmp_path):
     """Fails if a record of one stellar diameter silently serves a different star."""
-    coro, _ = eac1_curves
-    import tempfile
-
-    with tempfile.TemporaryDirectory() as cache:
-        single = coro._host._prepare_record(
-            coro._host.rule, 0.0325, save_to_fits=False, cache_dir=cache
-        )
+    host = _YIPData(open_yip(synthetic_1d.path))
+    single = host._prepare_record(
+        stellar_diameter_lod=0.0325,
+        separations_lod=np.array([2.0, 3.0]),
+        save_to_fits=False,
+        cache_dir=tmp_path,
+    )
     assert float(single.evaluate("leakage_fraction", 2.86, 0.0325)) > 0
     with pytest.raises(ValueError, match="one profile"):
         single.evaluate("leakage_fraction", 2.86, 0.1)

@@ -12,7 +12,7 @@ from hwoutils.leaves import as_float_leaf
 from hwoutils.memory import MemoryLimit
 from hwoutils.numerics import roundoff
 from hwoutils.testbudget.compiles import compile_count, install
-from optixstuff.grids import Image, Measure
+from optixstuff.grids import Frame, Image, Measure, PixelGrid
 from synthetic_yip import write_synthetic_yip
 
 import yippy.sinc
@@ -20,9 +20,9 @@ from yippy import (
     BlendSceneOperator,
     MaskedSceneOperator,
     SceneCoronagraph,
-    fetch_yip,
     open_yip,
 )
+from yippy._offjax import OffJAX
 from yippy.scene import AbstractSceneOperator
 
 
@@ -331,6 +331,37 @@ def test_disjoint_masked_operators_sum_to_the_unmasked_render(tmp_path):
     )
 
 
+def test_lone_masked_source_does_not_wrap_light_into_the_stamp():
+    """Fails if a one-cell mask sizes the blend FFT from the shift range alone.
+
+    One lit source shifting by (-4, +4) has zero shift range, so the FFT was
+    only as wide as the stamp and the light leaving it wrapped back in. The
+    9x9 stamp holds 0.8 and 0.2 at columns 8 and 0 of row 4; the masked
+    operator must match the full one on the lit cell, and complementary masks
+    must add to the full render.
+    """
+    grid = PixelGrid.focal(9, 1.0, Frame(300.0, 7.2, "circumscribed"))
+    cube = np.zeros((2, 9, 9))
+    cube[1, 4, 8] = 0.8
+    cube[1, 4, 0] = 0.2
+    backend = OffJAX(cube, np.array([[0.0, 0.0], [4.0, 0.0]]), grid, True, True)
+    mask = np.zeros(grid.shape, bool)
+    mask[8, 4] = True
+    full = BlendSceneOperator.from_backend(backend, grid)
+    one = BlendSceneOperator.from_backend(backend, grid, mask=mask)
+    rest = BlendSceneOperator.from_backend(backend, grid, mask=~mask)
+    flux = jnp.zeros(grid.shape).at[8, 4].set(1.0)
+    image_full, _ = full.render(flux, grid)
+    image_one, covered = one.render(flux, grid)
+    assert bool(covered[8, 4])
+    atol = float(
+        roundoff(np.max(np.abs(image_full)), n_ops=128, dtype=image_full.dtype)
+    )
+    np.testing.assert_allclose(image_one, image_full, rtol=0, atol=atol)
+    image_rest, _ = rest.render(flux, grid)
+    np.testing.assert_allclose(image_one + image_rest, image_full, rtol=0, atol=atol)
+
+
 def test_masked_wrapper_matches_the_native_mask(tmp_path):
     """Fails if MaskedSceneOperator reads or reports a cell outside its mask.
 
@@ -380,32 +411,6 @@ def test_nonfinite_flux_is_zero_and_invalid(syn_coro_2d):
     assert bool(jnp.all(jnp.isfinite(bad.image.data)))
 
 
-@pytest.fixture(scope="module")
-def wide_coro(tmp_path_factory):
-    """A package whose nodes reach 3 times the stamp half-width.
-
-    Its Gaussian PSFs (sigma 2 lambda/D on a 16 lambda/D stamp) are nonzero at
-    the stamp edge, so a translated node carries its truncation into the image.
-    """
-    package = write_synthetic_yip(
-        tmp_path_factory.mktemp("wide") / "wide",
-        kind="2dq",
-        npix=64,
-        pixscale=0.25,
-        max_offset_lod=24.0,
-        offset_step_lod=1.0,
-        psf_sigma_lod=2.0,
-        occulter_floor=1.0,
-    )
-    return open_yip(package.path).prepare().with_scene_operator()
-
-
-@pytest.fixture(scope="module")
-def eac1_x64():
-    """The shipped 2D package in float64 with its scene operator."""
-    return open_yip(fetch_yip("eac1_aavc_2d")).prepare().with_scene_operator()
-
-
 def test_scene_grid_reaches_the_node_hull(wide_coro):
     """Fails if sources between the stamp edge and the outermost node are dropped.
 
@@ -433,7 +438,7 @@ _EAC1 = pytest.mark.medium(reason="float64 load and scene operator of eac1_aavc_
 
 
 @pytest.mark.parametrize(
-    ("model_name", "cell_lod"),
+    ("scene_coro", "cell_lod"),
     [
         ("wide_coro", (2.1, 1.4)),
         ("wide_coro", (-7.9, 3.1)),
@@ -450,8 +455,9 @@ _EAC1 = pytest.mark.medium(reason="float64 load and scene operator of eac1_aavc_
         "eac1-stamp-edge",
         "eac1-hull-edge",
     ],
+    indirect=["scene_coro"],
 )
-def test_a_point_read_is_the_clipped_render_of_its_cell(model_name, cell_lod, request):
+def test_a_point_read_is_the_clipped_render_of_its_cell(scene_coro, cell_lod):
     """Fails if a point read leaves light where its nodes' stored windows end.
 
     One lit cell renders the same blend as the point read of that source: the
@@ -466,7 +472,7 @@ def test_a_point_read_is_the_clipped_render_of_its_cell(model_name, cell_lod, re
 
     At peak scale, 128 epsilon units cover FFT shifting and dyadic blending.
     """
-    model = request.getfixturevalue(model_name)
+    model = scene_coro
     grid = model.scene_grid
     x, y = (np.asarray(c, np.float64) for c in grid.coordinates())
     cell = np.unravel_index(

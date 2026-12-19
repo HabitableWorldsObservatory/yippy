@@ -337,11 +337,10 @@ def test_stellar_frame_and_eqx(admitted, tmp_path, monkeypatch, precision):
         leaf is view._offaxis_backend.reader.grid.intensity
         for leaf in jax.tree.leaves(view)
     )
-    traces = []
 
     @eqx.filter_jit
+    @eqx.debug.assert_max_traces(max_traces=1)
     def read(module):
-        traces.append(None)
         return module.source_psfs(None, 0.07, -0.04).image.data
 
     expected = read(view)
@@ -351,7 +350,6 @@ def test_stellar_frame_and_eqx(admitted, tmp_path, monkeypatch, precision):
         view._offaxis_backend.reader.grid.intensity * 2,
     )
     np.testing.assert_allclose(read(changed), expected * 2, atol=1e-18)
-    assert len(traces) == 1
 
 
 @pytest.mark.parametrize("defect", ["missing", "failed", "declaration", "center"])

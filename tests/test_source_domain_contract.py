@@ -12,7 +12,6 @@ import pytest
 from astropy.io import fits
 from optixstuff.grids import PixelGrid
 from sinc_fixture import save_manifest, write_delivery
-from synthetic_yip import write_synthetic_yip
 
 from yippy import open_yip
 
@@ -21,16 +20,6 @@ from yippy import open_yip
 def _clear_caches():
     yield
     jax.clear_caches()
-
-
-def _yippy(kind):
-    def build(tmp_path_factory):
-        root = tmp_path_factory.mktemp(f"yip_{kind}")
-        written = write_synthetic_yip(root / "package", kind=kind)
-        # The package tabulates offsets out to 6 lambda/D.
-        return open_yip(written.path).prepare(), (1.3 * 6.0, 0.0)
-
-    return build
 
 
 def _yippy_sinc(tmp_path_factory):
@@ -45,30 +34,24 @@ def _yippy_sinc(tmp_path_factory):
     return open_yip(root).prepare(interpolation="sinc"), (0.0, 1.3 * 0.5)
 
 
-IMPLEMENTERS = {
-    "yippy_1d": _yippy("1d"),
-    "yippy_2d": _yippy("2dq"),
-    "yippy_sinc": _yippy_sinc,
-}
-
-
 @pytest.fixture(
     scope="module",
     params=[
+        "yippy_1d",
+        "yippy_2d",
         pytest.param(
-            name,
-            marks=(
-                [pytest.mark.float64_only(reason="YIP sinc construction requires x64")]
-                if name == "yippy_sinc"
-                else []
-            ),
-        )
-        for name in IMPLEMENTERS
+            "yippy_sinc",
+            marks=pytest.mark.float64_only(reason="YIP sinc construction requires x64"),
+        ),
     ],
 )
-def implementer(request, tmp_path_factory):
+def implementer(request, tmp_path_factory, syn_coro_1d, syn_coro_2d):
     """One yippy reader and a source position outside its domain."""
-    return IMPLEMENTERS[request.param](tmp_path_factory)
+    if request.param == "yippy_sinc":
+        return _yippy_sinc(tmp_path_factory)
+    # The synthetic packages tabulate offsets out to 6 lambda/D.
+    coro = syn_coro_1d if request.param == "yippy_1d" else syn_coro_2d
+    return coro, (1.3 * 6.0, 0.0)
 
 
 def test_source_outside_the_domain_is_zero_and_flagged(implementer):

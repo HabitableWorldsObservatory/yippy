@@ -221,11 +221,10 @@ def test_bounded_refuses_sampling_remains_ok(full_reader):
 
 def test_dynamic_arrays_do_not_recompile(full_reader):
     """Fails if samples become static metadata or a compiled closure captures them."""
-    traces = []
 
     @eqx.filter_jit
+    @eqx.debug.assert_max_traces(max_traces=1)
     def run(reader, q):
-        traces.append(1)
         return reader.read(q, jnp.int32(0))
 
     q = jnp.array([0.1, 0.2])
@@ -234,7 +233,6 @@ def test_dynamic_arrays_do_not_recompile(full_reader):
         lambda r: r.grid.intensity, full_reader, full_reader.grid.intensity * 2
     )
     second = run(changed, q)
-    assert len(traces) == 1
     np.testing.assert_allclose(second.intensity, first.intensity * 2, rtol=0, atol=0)
     assert all(eqx.is_array(leaf) for leaf in jax.tree_util.tree_leaves(full_reader))
     assert all(eqx.is_array(leaf) for leaf in jax.tree_util.tree_leaves(first))

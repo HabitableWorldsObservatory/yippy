@@ -14,12 +14,15 @@ from hwoutils.numerics import eps
 from hwoutils.testing import precision_pair
 from hypothesis import assume, given
 from hypothesis import strategies as st
+from jax.test_util import check_grads
 
 from yippy.sinc.kernel import (
     KernelProfile,
+    bump,
     exact_quotient_floor_v1,
     flush_subnormal,
     read_stencil,
+    stencil,
     weights,
 )
 
@@ -58,9 +61,56 @@ def test_floor_edge_list():
         np.testing.assert_array_equal(
             fn(values, jnp.array(0.0), jnp.array(0.38)), expected
         )
-    zeros = flush_subnormal(jnp.array([5e-324, -5e-324, 0.0, -0.0]))
+
+
+def test_flush_signed_zero(precision):
+    """Only nonzero subnormals lose their tangent. Sign bits survive."""
+    integer = np.int32 if precision == np.float32 else np.int64
+    sign = np.iinfo(integer).min
+    bits = jnp.array([1, sign + 1, 0, sign], dtype=integer)
+    tiny = jax.lax.bitcast_convert_type(bits, precision)
+    zeros, slope = jax.jvp(flush_subnormal, (tiny,), (jnp.ones_like(tiny),))
+    np.testing.assert_array_equal(slope, [0, 0, 1, 1])
     np.testing.assert_array_equal(
-        jax.lax.bitcast_convert_type(zeros, jnp.uint64), [0, 2**63, 0, 2**63]
+        jax.lax.bitcast_convert_type(zeros, integer), [0, sign, 0, sign]
+    )
+
+
+def test_bump_edge_curvature(precision):
+    """Check the last float32 interior point and a near-cut float64 point.
+
+    Reference: differentiate sum(s**k / k!**2) / I0(12) twice in 72-digit
+    arithmetic at s = 36 * (1 - (a/4)**2). Allow 32 ulps for normalization.
+    """
+    if precision == np.float32:
+        offset, expected = 4 - 2**-22, 0.008311827709054447
+    else:
+        offset, expected = 4 - 1e-12, 0.00831181700796027
+    curvature = jax.vmap(jax.grad(jax.grad(bump)), in_axes=(0, None, None))
+    actual = curvature(jnp.array([offset, 4.0, 4.5]), 8, 12)
+    np.testing.assert_array_max_ulp(actual[0], precision.type(expected), maxulp=32)
+    np.testing.assert_array_equal(actual[1:], 0.0)
+
+
+@pytest.mark.medium(reason="second-order forward and reverse stencil checks")
+def test_stencil_at_signed_zero(precision):
+    """Shift the origins to keep both axes on the same taps across zero."""
+    origin = jnp.array([-0.25, -0.375])
+
+    @eqx.filter_jit
+    def central_weight(query):
+        _, w = stencil(query, origin, jnp.ones(2))
+        return w[0, 15] * w[1, 15]
+
+    step, tol = (0.002, 0.001) if precision == np.float32 else (1e-4, 1e-6)
+    check_grads(
+        central_weight,
+        (jnp.array([0.0, -0.0]),),
+        order=2,
+        modes=("fwd", "rev"),
+        eps=step,
+        rtol=tol,
+        atol=tol,
     )
 
 
@@ -163,3 +213,39 @@ def test_runtime_switch_uses_shared_coordinate_grid(precision):
         np.testing.assert_array_equal(
             runtime(jnp.asarray(query, dtype=precision)), [5, 5]
         )
+
+
+@pytest.mark.medium(reason="both AD modes across a tap switch")
+def test_reader_at_cell_edge(quadrant_reader, precision):
+    """Follow a common tap across a raw switch, excluding the moving cutoff."""
+
+    @eqx.filter_jit
+    def adjacent_weight(query):
+        result = quadrant_reader.stencil(query)
+        return jnp.sum(jnp.where(result.nodes == 1, result.weights, 0.0))
+
+    step, tol = (0.0005, 0.002) if precision == np.float32 else (1e-5, 1e-6)
+    check_grads(
+        adjacent_weight,
+        (jnp.array([-0.0, 0.0]),),
+        order=2,
+        modes=("fwd", "rev"),
+        eps=step,
+        rtol=tol,
+        atol=tol,
+    )
+
+
+@pytest.mark.medium(reason="joint bump offset and shape curvature")
+def test_bump_gradients(precision):
+    """A smooth interior point exercises beta as well as the offset."""
+    step, tol = (0.003, 0.001) if precision == np.float32 else (1e-4, 1e-6)
+    check_grads(
+        lambda x, beta: bump(x, 8, beta),
+        (jnp.array(0.75), jnp.array(12.0)),
+        order=2,
+        modes=("fwd", "rev"),
+        eps=step,
+        rtol=tol,
+        atol=tol,
+    )
