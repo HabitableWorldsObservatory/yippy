@@ -2,21 +2,23 @@
 
 Usage: python ci_summary.py junit.xml --budget-json budget.json
            [--baseline tests/testbudget-baseline-float64.json] [--title TITLE]
-           [--report-only] [--exec-multiple 2.0] [--note KEY=VALUE ...]
+           [--timing {enforce,report}] [--report-only] [--exec-multiple 2.0]
+           [--note KEY=VALUE ...]
 
 Appends markdown to $GITHUB_STEP_SUMMARY (stdout when unset). The job fails on:
 
 * unique programs built by the whole tier over the committed baseline's limit
   (programs per file are reported with their changes, not gated);
 * execution seconds (setup plus call time minus backend compile time) over
-  ``--exec-multiple`` times the baseline;
+  ``--exec-multiple`` times the baseline when timing is enforced;
 * a skipped test, unless ``--allow-skips``.
 
-It never fails on wall time or on the number of real compiles, because both
-measure the cache and the runner, not the commit. Wall time is reported.
-``--report-only`` prints
-the verdict without failing, for the first run that generates a baseline and
-for the upstream canary. The comparison lives in ``hwoutils.testbudget.baseline``.
+``--timing`` defaults to TESTBUDGET_TIMING or ``enforce``. On hosted runners
+``report`` leaves execution time for the warm-cache cluster run to judge.
+Wall time and the number of real compiles are always reported only.
+``--report-only`` prints the baseline verdict without failing on it, for the
+first run that generates a baseline and for the upstream canary. The comparison
+lives in ``hwoutils.testbudget.baseline``.
 """
 
 import argparse
@@ -26,6 +28,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 from hwoutils.testbudget import baseline as gate
+from hwoutils.testbudget.config import MODES, timing_mode_from_env
 
 
 def _junit(path):
@@ -58,6 +61,9 @@ def main(argv=None):
     parser.add_argument("--budget-json", default="")
     parser.add_argument("--baseline", default="")
     parser.add_argument("--exec-multiple", type=float, default=gate.EXEC_MULTIPLE)
+    parser.add_argument(
+        "--timing", choices=MODES, default=timing_mode_from_env() or "enforce"
+    )
     parser.add_argument("--report-only", action="store_true")
     parser.add_argument("--allow-skips", action="store_true")
     parser.add_argument("--note", action="append", default=[], metavar="KEY=VALUE")
@@ -74,7 +80,12 @@ def main(argv=None):
         with open(args.budget_json, encoding="utf-8") as handle:
             summary = json.load(handle)
         old = gate.read_baseline(args.baseline) if args.baseline else {}
-        verdict = gate.compare(old, summary, exec_multiple=args.exec_multiple)
+        verdict = gate.compare(
+            old,
+            summary,
+            exec_multiple=args.exec_multiple,
+            exec_gate=args.timing == "enforce",
+        )
         if args.baseline and not old:
             verdict.failures.insert(
                 0,
@@ -92,19 +103,22 @@ def main(argv=None):
     ]
     lines += [f"- {note.replace('=', ': ', 1)}" for note in args.note]
     if summary:
+        measured = verdict.measured
+        execution = f"- execution (compile excluded): {measured['exec_s']:.1f} s"
+        if "exec_ratio" in measured:
+            execution += (
+                f", {measured['exec_ratio']:.2f} times the baseline "
+                f"{measured['exec_base_s']:.0f} s"
+            )
+        if args.timing == "report":
+            execution += ", reported only (judged on the cluster)"
         lines += [
-            f"- unique programs: {verdict.measured['unique']} (limit "
-            f"{verdict.measured['unique_limit']}); requests {summary['compiles']} "
+            f"- unique programs: {measured['unique']} (limit "
+            f"{measured['unique_limit']}); requests {summary['compiles']} "
             f"compiled plus {summary['cache_loads']} loaded from the cache",
             f"- backend compile: {summary['backend_s']:.1f} s; lowered modules: "
             f"{summary['lowered_bytes'] / 1024**2:.1f} MB",
-            f"- execution (compile excluded): {verdict.measured['exec_s']:.1f} s"
-            + (
-                f", {verdict.measured['exec_ratio']:.2f} times the baseline "
-                f"{verdict.measured['exec_base_s']:.0f} s"
-                if "exec_ratio" in verdict.measured
-                else ""
-            ),
+            execution,
             f"- peak memory: {summary['peak_rss_gb']:.2f} GB",
         ]
     lines += [
