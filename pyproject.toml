@@ -49,9 +49,9 @@ content-type = "text/markdown"
 path = "README.md"
 
 [project.optional-dependencies]
-viz = ["eyepiece>=0.17.0", "matplotlib>=3.11.0"]
+viz = ["eyepiece>=1.0.0", "matplotlib>=3.11.0"]
 docs = [
-  "eyepiece>=0.17.0",
+  "eyepiece>=1.0.0",
   "hwostyle>=1.7.0",
   "sphinx>=7.2.6",
   "myst-nb>=1.0.0",
@@ -65,7 +65,7 @@ docs = [
   "matplotlib>=3.11.0",
 ]
 test = [
-  "eyepiece>=0.17.0",
+  "eyepiece>=1.0.0",
   "matplotlib>=3.11.0",
   "pytest>=9.0",
   "hypothesis>=6.79.1",
