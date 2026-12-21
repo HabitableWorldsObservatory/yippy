@@ -144,6 +144,11 @@ def prepare_offaxis(
         logger.info("Off-axis response is quarterly symmetric")
         layout = LayoutKind.QUARTER
         # The interpolation needs nodes on both sides of each axis line.
+        if not grid.is_geometric and (0 not in offsets_x or 0 not in offsets_y):
+            raise ValueError(
+                "mirroring missing quadrant nodes requires a geometric grid "
+                "center; recenter the stamps or supply a full table"
+            )
         if 0 not in offsets_x:
             offsets, psfs = _mirror_axis(offsets, psfs, 0)
         if 0 not in offsets_y:

@@ -16,6 +16,7 @@ Regenerate one lane's values by running this file under that lane with
 """
 
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import jax
@@ -194,3 +195,14 @@ def test_offsets_that_vary_along_y_only_are_refused():
     offsets = np.column_stack([np.zeros(4), np.arange(4.0)])
     with pytest.raises(NotImplementedError, match="vary along y only"):
         OffAx(_psfs(4), offsets, _grid(), True, True)
+
+
+def test_off_center_table_cannot_mirror_about_stamp_center():
+    """Fails if reflection would move a source one pixel past the star."""
+    grid = PixelGrid.focal(8, 0.5, Frame(500.0, 6.0, "circumscribed"))
+    grid = replace(grid, center_x=4.0)
+    offsets = np.array([[0.0, 0.0], [1.0, 0.0]])
+    psfs = np.zeros((2, 8, 8))
+    psfs[1, 4, 6] = 1
+    with pytest.raises(ValueError, match="geometric"):
+        OffJAX(psfs, offsets, grid, True, True).create_psf(-1.0, 0.0)
