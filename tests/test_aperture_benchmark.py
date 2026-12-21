@@ -8,8 +8,10 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 
+@pytest.mark.slow(reason="subprocess of a release tool")
 def test_benchmark_airy_reference_without_git(tmp_path):
     """Analytic evidence regenerates from the installed code with no Git tool."""
     script = Path("tools/benchmark_apertures.py").resolve()

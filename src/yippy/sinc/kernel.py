@@ -267,7 +267,9 @@ def flush_subnormal(value):
     exponent = (bits >> fraction) & exponent_mask
     sign = jnp.iinfo(integer).min
     zero = jax.lax.bitcast_convert_type(bits & sign, value.dtype)
-    return jnp.where(exponent == 0, zero, value)
+    # Rebuilding either exact zero from bits would discard its tangent.
+    subnormal = (exponent == 0) & ((bits & ((1 << fraction) - 1)) != 0)
+    return jnp.where(subnormal, zero, value)
 
 
 def exact_quotient_floor_v1(query, origin, spacing):
@@ -436,6 +438,32 @@ def stencil(query, origin, spacing):
     return taps, weights(phase[:, None] - taps)
 
 
+@jax.custom_jvp
+def _i0_sqrt(inside, beta):
+    """Evaluate the Kaiser numerator on the sanitized support."""
+    return jnp.i0(beta * jnp.sqrt(inside))
+
+
+@_i0_sqrt.defjvp
+def _i0_sqrt_jvp(primals, tangents):
+    """Differentiate in s = beta**2 * inside / 4 to avoid edge cancellation."""
+    inside, beta = primals
+    d_inside, d_beta = tangents
+    factor = (0.5 * beta) ** 2
+    s = factor * inside
+    # d I0(2 sqrt(s)) / ds = I1(2 sqrt(s)) / sqrt(s). Near zero use
+    # sum s**k / (k! (k+1)!) so the next derivative stays well conditioned.
+    small = s < 0.25
+    x = jnp.where(small, s, 0.0)
+    series = 1.0
+    for k in range(10, 0, -1):
+        series = 1.0 + x * series / (k * (k + 1))
+    root = jnp.sqrt(jnp.where(small, 1.0, s))
+    slope = jnp.where(small, series, jax.scipy.special.i1(2.0 * root) / root)
+    ds = factor * d_inside + 0.5 * beta * inside * d_beta
+    return _i0_sqrt(inside, beta), slope * ds
+
+
 def bump(argument, taps, beta):
     """Evaluate the Kaiser-Bessel bump of support ``taps``.
 
@@ -458,9 +486,9 @@ def bump(argument, taps, beta):
     half = taps / 2.0
     active = jnp.abs(argument) < half
     inside = jnp.where(active, 1.0 - (argument / half) ** 2, like(1, argument))
-    return jnp.where(
-        active, jnp.i0(beta * jnp.sqrt(inside)) / jnp.i0(beta), like(0, argument)
-    )
+    # Integer beta would otherwise carry a float0 tangent into the JVP.
+    numerator = _i0_sqrt(inside, jnp.asarray(beta, dtype=jnp.result_type(inside, beta)))
+    return jnp.where(active, numerator / jnp.i0(beta), like(0, argument))
 
 
 class Stencil(eqx.Module):
