@@ -20,6 +20,7 @@ from optixstuff.performance import (
     performance_curves,
 )
 
+from ._offax import LayoutKind
 from ._offjax import OffJAX
 from ._sky_trans import sky_transmission_image
 from ._stellar_intens import STELLAR_INTERPOLATION_REVISION, StellarIntens
@@ -169,6 +170,9 @@ class _YIPData:
             )
         )
 
+        if self.offax.type == LayoutKind.FULL:
+            self.x_symmetric = self.y_symmetric = False
+            use_quarter_psf_datacube = False
         self.grid = self.offax.grid
         self.pixel_scale_lod = self.offax.pixel_scale_lod
         self.leakage_rule = resolve_leakage_rule(leakage_rule, self.offax.type)

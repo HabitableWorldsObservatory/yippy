@@ -234,6 +234,9 @@ class OffAx:
         record = prepare_offaxis(
             psfs, offsets, grid, downsample_shape, sample_kind=sample_kind
         )
+        # Signed tables already select a node in the requested quadrant.
+        if record.layout == LayoutKind.FULL:
+            x_symmetric = y_symmetric = False
         self.x_symmetric = x_symmetric
         self.y_symmetric = y_symmetric
         self.type = record.layout

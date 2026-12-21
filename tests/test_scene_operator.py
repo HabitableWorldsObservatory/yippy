@@ -701,3 +701,22 @@ def test_plan_for_another_float_width_is_refused(syn_coro_2d):
     plan = dataclasses.replace(plan, itemsize=plan.itemsize * 2)
     with pytest.raises(ValueError, match="-byte floats"):
         BlendSceneOperator.from_backend(backend, grid, _plan=plan)
+
+
+def test_signed_node_preserves_asymmetric_psf():
+    """Fails if the stored negative node is reflected a second time.
+
+    A unit peak and a fainter neighbor fix handedness to FFT roundoff.
+    """
+    grid = PixelGrid.focal(9, 0.5, Frame(500.0, 6.0, "circumscribed"))
+    offsets = np.array([[-1.0, -1.0], [-1.0, 1.0], [1.0, -1.0], [1.0, 1.0]])
+    psfs = np.zeros((4, 9, 9))
+    psfs[0, 2, 1:3] = (0.25, 1.0)
+    backend = OffJAX(psfs, offsets, grid, True, True)
+    point = backend.create_psf(-1.0, -1.0).integrated().data
+    flux = jnp.zeros(grid.shape).at[2, 2].set(1)
+    scene, _ = BlendSceneOperator.from_backend(backend, grid).render(flux, grid)
+    for image in (point, scene):
+        np.testing.assert_allclose(
+            image, psfs[0], rtol=0, atol=float(roundoff(image.max(), n_ops=64))
+        )

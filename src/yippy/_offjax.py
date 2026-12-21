@@ -146,6 +146,9 @@ class OffJAX(OffAx, eqx.Module):
         record = prepare_offaxis(
             psfs, offsets, grid, downsample_shape, sample_kind=sample_kind
         )
+        # Signed tables already select a node in the requested quadrant.
+        if record.layout == LayoutKind.FULL:
+            x_symmetric = y_symmetric = False
         if (x_symmetric or y_symmetric) and not record.grid.is_geometric:
             raise ValueError(
                 "mirrored PSFs require a geometric grid center; recenter the "
