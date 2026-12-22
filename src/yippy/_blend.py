@@ -4,6 +4,7 @@ import equinox as eqx
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.leaves import as_float_leaf
+from hwoutils.numerics import same
 from hwoutils.precision import like
 from jaxtyping import Array
 from scipy.interpolate import PchipInterpolator
@@ -94,7 +95,7 @@ class OffsetBlend(eqx.Module):
         for i in np.flatnonzero(inside[1:] & alike):
             at = radius[i] + step * (radius[i + 1] - radius[i])
             low, high = light[i : i + 2]
-            if abs(high - low) > 1e-9 * max(low, high):
+            if not same(low, high):
                 share[i] = (curve(at) - low) / (high - low)
             if sky is not None and _is_steep(low, high):
                 level = average_over_angle(sky, at)
