@@ -16,7 +16,9 @@ from sinchole.evidence import Reason
 from sinchole.geometry import array_namespace
 from sinchole.reader import require_read
 
-from .._jax_funcs import synthesize_psf_idw
+from .._blend import OffsetBlend
+from .._jax_funcs import synthesize_psf
+from .._offax import LayoutKind
 from ..interpolation import InterpolationRead, ReadLedger, blend_read
 from ..sampling import fraction_image
 
@@ -49,6 +51,7 @@ class DeliveryBackend(eqx.Module):
         blend_nodes: Signed full-grid stored PSFs [node, y, x] for blend reads, or None.
         blend_offsets: Source offsets of ``blend_nodes`` [node, 2] in lambda0/D, or
             None.
+        blend: The images around a source and their weights, for blend reads, or None.
         x_offsets: Lattice x positions of the stored sources, in lambda0/D.
         y_offsets: Lattice y positions of the stored sources, in lambda0/D.
         conversion: Factor that turns stored intensity into photon fractions per pixel.
@@ -69,6 +72,7 @@ class DeliveryBackend(eqx.Module):
     reader: Any
     blend_nodes: jax.Array | None = eqx.field(converter=as_bulk_leaf)
     blend_offsets: jax.Array | None
+    blend: OffsetBlend | None
     x_offsets: jax.Array
     y_offsets: jax.Array
     conversion: float = eqx.field(static=True)
@@ -110,6 +114,8 @@ class DeliveryBackend(eqx.Module):
         if full and self.training_nodes is not None:
             self.blend_nodes = self.training_nodes
             self.blend_offsets = self.blend_offsets[order]
+        # In proportion to the distance: the shares of these images are not measured.
+        self.blend = OffsetBlend(self.blend_offsets, LayoutKind.FULL) if full else None
         origin, spacing = (
             delivery.origin_lod,
             np.array(delivery.manifest["source_spacing_lod"]),
@@ -184,21 +190,19 @@ class DeliveryBackend(eqx.Module):
         if (size + 2 * pad) % 2:
             pad += 1
         fft_size = size + 2 * pad
-        # Form node radii and angles in the same precision as the query.
-        offsets = like(self.blend_offsets, query)
-        return synthesize_psf_idw(
+        return synthesize_psf(
             query[0],
             query[1],
             like(self.pitch_lod, query),
             self.blend_nodes,
-            offsets[:, 0],
-            offsets[:, 1],
+            like(self.blend_offsets, query),
             jnp.fft.rfftfreq(fft_size, dtype=query.dtype),
             jnp.fft.fftfreq(fft_size, dtype=query.dtype),
             pad,
             False,
             False,
-            "2d",
+            LayoutKind.FULL,
+            self.blend,
         ) * like(self.conversion, query)
 
     def create_psf_with_info(self, x_lod, y_lod):

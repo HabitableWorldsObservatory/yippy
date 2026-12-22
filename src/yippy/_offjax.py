@@ -14,8 +14,7 @@ from ._blend import OffsetBlend
 from ._jax_funcs import (
     blend_pad,
     clamp_to_radius,
-    synthesize_psf_idw,
-    synthesize_psf_separable,
+    synthesize_psf,
 )
 from ._offax import LayoutKind, OffAx, prepare_offaxis
 from .sampling import fraction_image
@@ -49,9 +48,9 @@ def _hull_halfplanes(offsets, x_symmetric, y_symmetric):
     return hull.equations[:, :2], -hull.equations[:, 2]
 
 
-def _host_source_domain(x, y, radius, hull):
+def _host_source_domain(x, y, margin, radius, hull):
     x, y = np.asarray(x, np.float64), np.asarray(y, np.float64)
-    slack = _DOMAIN_TOL * radius
+    slack = _DOMAIN_TOL * radius - np.asarray(margin, np.float64)
     limit = radius + slack
     # Discard nonfinite and far-out coordinates before taking projections.
     candidates = (np.abs(x) <= limit) & (np.abs(y) <= limit)
@@ -61,7 +60,7 @@ def _host_source_domain(x, y, radius, hull):
         return inside
     normal_x, normal_y, distance = (axis.values for axis in hull)
     reach = normal_x * x[..., None] + normal_y * y[..., None]
-    return inside & np.all(reach <= distance + slack, axis=-1)
+    return inside & np.all(reach <= distance + slack[..., None], axis=-1)
 
 
 class OffJAX(OffAx, eqx.Module):
@@ -93,8 +92,7 @@ class OffJAX(OffAx, eqx.Module):
         source_extent_lod: Maximum absolute source offset on each axis in lambda/D.
         kx: Padded real FFT frequencies along x.
         ky: Padded FFT frequencies along y.
-        blend: Weights of the images on either side of a source, or None where they are
-            linear in its position.
+        blend: The images around a source and their weights.
     """
 
     grid: PixelGrid
@@ -119,7 +117,7 @@ class OffJAX(OffAx, eqx.Module):
     source_extent_lod: tuple[float, float] = eqx.field(static=True)
     kx: jax.Array
     ky: jax.Array
-    blend: OffsetBlend | None
+    blend: OffsetBlend
     _hull: tuple[HostGrid, HostGrid, HostGrid] | None = eqx.field(static=True)
 
     def __init__(
@@ -203,13 +201,9 @@ class OffJAX(OffAx, eqx.Module):
             if hull is None
             else tuple(HostGrid(axis) for axis in (*hull[0].T, hull[1]))
         )
-        blend = OffsetBlend(record.flat_psfs, nodes, record.grid, sky)
-        # One ring has no next one. A table along one axis is read offset by offset, so
-        # none may be negative or coincide with another.
-        usable = blend.radius.size > 1
-        if self.type == LayoutKind.RADIAL:
-            usable = usable and np.array_equal(blend.radius, self.x_offsets)
-        self.blend = blend if usable else None
+        self.blend = OffsetBlend(
+            nodes, record.layout, record.flat_psfs, record.grid, sky
+        )
         self.flat_offsets = device_put(jnp.asarray(flat_offsets, dtype))
         self.x_inds = device_put(jnp.asarray(record.x_inds, jnp.int32))
         self.y_inds = device_put(jnp.asarray(record.y_inds, jnp.int32))
@@ -233,34 +227,14 @@ class OffJAX(OffAx, eqx.Module):
         return jnp.where(jnp.any(here), exact, read)
 
     def _blend_psf(self, x, y):
-        pitch = like(self.grid.step, x)
-        n_pad = blend_pad(self.flat_psfs.shape[-1])
-        if self.type == LayoutKind.RADIAL:
-            return synthesize_psf_separable(
-                x,
-                y,
-                pitch,
-                self.flat_psfs,
-                self.x_offsets,
-                self.y_offsets,
-                self.offset_to_flat_idx,
-                self.kx,
-                self.ky,
-                n_pad,
-                self.x_symmetric,
-                self.y_symmetric,
-                self.type,
-                self.blend,
-            )
-        return synthesize_psf_idw(
+        return synthesize_psf(
             *clamp_to_radius(x, y, self.source_radius_lod),
-            pitch,
+            like(self.grid.step, x),
             self.flat_psfs,
-            self.flat_x_offsets,
-            self.flat_y_offsets,
+            like(self.flat_offsets, x),
             self.kx,
             self.ky,
-            n_pad,
+            blend_pad(self.flat_psfs.shape[-1]),
             self.x_symmetric,
             self.y_symmetric,
             self.type,
@@ -275,7 +249,7 @@ class OffJAX(OffAx, eqx.Module):
             lambda xy: self._create_psf(*xy), (x, y), batch_size=_SOURCE_CHUNK
         )
 
-    def in_source_domain(self, x, y):
+    def in_source_domain(self, x, y, margin=0.0):
         """Whether positions lie inside the hull of the tabulated source nodes.
 
         The hull is the polygon of the nodes (completed by their mirror images)
@@ -287,22 +261,24 @@ class OffJAX(OffAx, eqx.Module):
         Args:
             x: x positions in lambda/D; any array shape.
             y: y positions in lambda/D, broadcastable with ``x``.
+            margin: Distance in lambda/D that must be left to the edge of the hull, such
+                as the radius of a disk, broadcastable with ``x``.
 
         Returns:
-            Boolean array with the broadcast shape of ``x`` and ``y``; True
+            Boolean array with the broadcast shape of the arguments; True
             where the position is inside the hull.
         """
-        radius, hull = self.source_radius_lod, self._hull
-        if not (is_traced(x) or is_traced(y)):
-            return jnp.asarray(_host_source_domain(x, y, radius, hull))
+        domain, given = (self.source_radius_lod, self._hull), (x, y, margin)
+        if not any(map(is_traced, given)):
+            return jnp.asarray(_host_source_domain(*given, *domain))
 
-        traced, concrete = eqx.partition((x, y), is_traced)
+        traced, concrete = eqx.partition(given, is_traced)
 
         def admit(*coordinates):
-            x, y = eqx.combine(coordinates, concrete)
-            return _host_source_domain(x, y, radius, hull)
+            given = eqx.combine(coordinates, concrete)
+            return _host_source_domain(*given, *domain)
 
-        shape = np.broadcast_shapes(np.shape(x), np.shape(y))
+        shape = np.broadcast_shapes(*map(np.shape, given))
         return jax.pure_callback(
             admit,
             jax.ShapeDtypeStruct(shape, np.bool_),

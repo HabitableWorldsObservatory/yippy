@@ -6,9 +6,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from optixstuff.grids import PixelGrid
+from hwoutils.testing import ulps
+from optixstuff.grids import Image, Measure, PixelGrid
 
 from yippy._blend import OffsetBlend
+from yippy._offax import LayoutKind
 
 # The offsets of a public quadrant package beside its mask, on a stamp that ends at 10.
 SPARSE_LOD = (0.0, 0.695, 1.017, 1.602, 2.863, 5.303, 8.0)
@@ -26,6 +28,13 @@ def _read(table, at):
     return table.source_psfs(500.0, *at).image.data[0]
 
 
+def _in_proportion(table):
+    """Return a table whose images are mixed in proportion to the distance."""
+    backend = table._offaxis_backend
+    blend = OffsetBlend(backend.flat_offsets, backend.type)
+    return eqx.tree_at(lambda t: t._offaxis_backend.blend, table, blend)
+
+
 def test_light_between_offsets(sparse):
     """Fails if the light of a source is a straight line from one offset to the next.
 
@@ -35,7 +44,7 @@ def test_light_between_offsets(sparse):
     """
     x, y = (np.asarray(axis) for axis in sparse.grid.coordinates())
     image = cf.images(x, y)
-    straight = eqx.tree_at(lambda t: t._offaxis_backend.blend, sparse, None)
+    straight = _in_proportion(sparse)
     worst = 0.0
     for at in (1.3, 1.9, 2.2, 2.6, 3.5, 4.5, 6.5):
         truth = image(at, 0.0)
@@ -50,12 +59,52 @@ def test_light_between_offsets(sparse):
     assert worst > 0.1
 
 
+@pytest.mark.parametrize(
+    ("mask", "angles", "places", "error"),
+    [
+        (cf.WIDE, range(0, 91, 30), ((4.1, 0), (4.1, 90), (2.2, 90), (2.2, 45)), 0.2),
+        (
+            cf.ONE_SIDED,
+            range(0, 360, 30),
+            ((2.2, 0), (6.5, 180), (4.1, -90), (0.9, 45), (2.2, -45)),
+            1.5,
+        ),
+    ],
+    ids=["wide", "one-sided"],
+)
+def test_mask_that_differs_between_directions(tmp_path, mask, angles, places, error):
+    """Fails if one direction takes its light from another.
+
+    One mask cuts in farther along x than along y, the other is open toward +x alone.
+    The light is right to 4 percent on each axis and at 45 degrees, halfway between two
+    offsets and two angles. In proportion to the distance it is off by 23 percent, and
+    by a factor of 3 beside the closed half.
+    """
+    offsets = cf.rings(SPARSE_LOD[1:], angles)
+    table = cf.write_closed_form(
+        tmp_path / "yip", offsets, removed=mask, diameters_lod=(0.0, 0.1)
+    )
+    straight = _in_proportion(table)
+    x, y = (np.asarray(axis) for axis in table.grid.coordinates())
+    image = cf.images(x, y, mask)
+    worst = 0.0
+    for radius, angle in places:
+        at = radius * np.cos(np.radians(angle)), radius * np.sin(np.radians(angle))
+        truth = image(*at).sum()
+        np.testing.assert_allclose(
+            _read(table, at).sum(), truth, rtol=0.04, err_msg=f"{radius}, {angle}"
+        )
+        worst = max(worst, abs(float(_read(straight, at).sum() / truth) - 1))
+    assert worst > error
+
+
 @pytest.mark.parametrize("kind", ["axis", "rings"])
 def test_delivered_offset_is_exact(tmp_path, sparse, kind):
     """Fails if a delivered offset does not give its image, or has no slope there.
 
-    The image is equal to the last bit, mirrored where the source is. The slope at the
-    offset lies between those just beside it, where the reading has a kink.
+    The image is equal to the last bit, mirrored where the source is. A fit passes
+    through every ring and every angle, so the weights must have a slope on them, the
+    one beside them on one side, and up to them. The axes of a quadrant are angles too.
     """
     table, at = sparse, (1.602, 0.0)
     if kind == "rings":
@@ -68,25 +117,55 @@ def test_delivered_offset_is_exact(tmp_path, sparse, kind):
     np.testing.assert_array_equal(_read(table, at), stored)
     np.testing.assert_array_equal(_read(table, (-at[0], at[1])), stored[:, ::-1])
 
-    weights = jnp.asarray(np.random.default_rng(0).normal(size=stored.shape))
-    slope = eqx.filter_jit(
-        jax.jacfwd(lambda r: jnp.vdot(weights, _read(table, (r * at[0], r * at[1]))))
+    @eqx.filter_jit
+    def slope(radius, angle, argnum):
+        return jax.jacfwd(lambda *at: backend.blend(*at)[1], argnum)(radius, angle)
+
+    ring, tiny = float(np.hypot(*offsets[index])), 1e-7
+    before, near, here, after = (
+        slope(jnp.asarray(radius), jnp.asarray(0.3), 0)
+        for radius in (ring - 1e-3, ring - tiny, ring, ring + tiny)
     )
-    here, before, after = (
-        float(slope(jnp.asarray(r))) for r in (1.0, 1 - 1e-9, 1 + 1e-9)
-    )
-    assert min(before, after) - 1e-6 <= here <= max(before, after) + 1e-6
-    assert np.isfinite(float(slope(jnp.asarray(0.0))))
+    np.testing.assert_allclose(near, before, rtol=0.01, atol=0.01)
+    np.testing.assert_allclose(here, after, rtol=1e-5, atol=1e-5)
+    if kind == "rings":
+        inner = slope(jnp.asarray(2.0), jnp.asarray(0.3), 1)
+        for angle in np.radians([0, 30, 60, 90]):
+            there = slope(jnp.asarray(2.0), jnp.asarray(angle), 1)
+            np.testing.assert_allclose(jnp.abs(there), jnp.abs(inner), rtol=0.05)
+    total = eqx.filter_jit(jax.grad(lambda r: jnp.sum(_read(table, (r, 0.0)))))
+    assert np.isfinite(float(total(jnp.asarray(0.0))))
 
 
-def _blend(levels, offsets=(0.0, 1.0, 2.0, 4.0, 5.5)):
-    """Return a blend of flat images with these totals, on a stamp that ends at 6."""
-    grid = PixelGrid.focal(12, 1.0, cf.FRAME)
-    images = np.asarray(levels, float)[:, None, None] * np.ones(grid.shape) / 144
+GRID = PixelGrid.focal(144, 1 / 12, cf.FRAME)
+
+
+def _light(levels, offsets=(0.0, 1.0, 2.0, 4.0, 5.5), sky=None):
+    """Return the total light, by place, of images with these totals.
+
+    Each image is flat, on a stamp that ends at 6 lambda/D.
+    """
+    images = np.asarray(levels, float)[:, None, None] * np.ones(GRID.shape) / 144**2
     offsets = np.asarray(offsets)
+    layout = LayoutKind.QUARTER
     if offsets.ndim == 1:
         offsets = np.stack([offsets, 0 * offsets], axis=1)
-    return OffsetBlend(images, offsets, grid)
+        layout = LayoutKind.RADIAL
+    if sky is not None:
+        level = sky(np.asarray(GRID.radius()))
+        sky = Image(level, GRID, (), Measure.intensive(), "transmission")
+    blend = OffsetBlend(offsets, layout, images, GRID, sky)
+
+    def light(radius, angle=0.0):
+        index, weights = blend(jnp.asarray(radius), jnp.asarray(angle))
+        return float(weights @ np.asarray(levels)[np.asarray(index)])
+
+    return light
+
+
+def _same(light):
+    """Return a light of order one with the rounding of a read."""
+    return pytest.approx(light, abs=float(ulps(16, 1.0)))
 
 
 def test_curve_without_a_sky_map():
@@ -94,25 +173,47 @@ def test_curve_without_a_sky_map():
 
     Without a map the light follows a monotone cubic through the totals. A gap whose
     outer source is within 2 lambda/D of the end of the stamp has its light cut, so its
-    images are mixed in proportion to the distance. So are those of equal light, and
-    those of a square lattice, where the next distance is at another angle.
+    images are mixed in proportion to the distance. In a square lattice the light is
+    linear in the angle along each ring, here at 45 degrees from 0.1 to 0.3.
     """
     levels = np.array([0.0, 0.1, 0.5, 0.7, 0.1])
-    blend = _blend(levels)
-
-    def light(radius):
-        ring, weights = blend(jnp.asarray(radius))
-        return float(weights @ levels[int(ring) : int(ring) + 2])
-
+    light = _light(levels)
     for radius, level in zip((0.0, 1.0, 2.0, 4.0, 5.5), levels, strict=True):
-        assert light(radius) == pytest.approx(level, abs=1e-15)
+        assert light(radius) == _same(level)
     rise = [light(radius) for radius in np.linspace(1, 4, 25)]
     assert np.all(np.diff(rise) > 0) and light(3.0) > 0.6
-    np.testing.assert_allclose(blend(jnp.asarray(4.75))[1], [0.5, 0.5], rtol=1e-12)
-    flat = _blend(np.full(5, 0.3))
-    np.testing.assert_allclose(flat(jnp.asarray(1.25))[1], [0.75, 0.25], rtol=1e-12)
-    lattice = _blend(
-        [0.0, 0.1, 0.1, 0.4], [(0.0, 0.0), (0.0, 1.0), (1.0, 0.0), (1.0, 1.0)]
-    )
-    middle = jnp.asarray((1 + np.sqrt(2)) / 2)
-    np.testing.assert_allclose(lattice(middle)[1], [0.5, 0.5], rtol=1e-12)
+    assert light(4.75) == _same(0.4)
+    corners = [(0.0, 0.0), (0.0, 1.0), (1.0, 0.0), (1.0, 1.0)]
+    lattice = _light([0.0, 0.3, 0.1, 0.4], corners)
+    assert lattice(1.0, np.pi / 4) == _same(0.2)
+    assert 0.2 < lattice(1.2, np.pi / 4) < 0.4
+
+
+def test_where_the_sky_map_guides():
+    """Fails if a map that does not show the light decides on it, or one spike of it.
+
+    The light rises from 0.1 to 0.5 between 1 and 4 lambda/D, or falls. A map with a
+    step at 1.6 moves the change there, whatever its floor. One that changes the other
+    way, by much less, or ends before, says nothing. A spike of three samples pulls the
+    samples beside it up and leaves the far half alone.
+    """
+    offsets, up = (0.0, 1.0, 4.0), np.array([0.0, 0.1, 0.5])
+    curve = _light(up, offsets)(2.5)
+
+    def step(first, last):
+        return lambda r: np.where(r < 1.6, first, last)
+
+    assert _light(up, offsets, step(0.1, 0.5))(2.5) == pytest.approx(0.5, rel=0.03)
+    assert _light(up, offsets, step(3.1, 3.5))(2.5) == pytest.approx(0.5, rel=0.03)
+    down = np.array([0.0, 0.5, 0.1])
+    assert _light(down, offsets, step(0.5, 0.1))(2.5) == pytest.approx(0.1, rel=0.1)
+    for sky in (step(0.5, 0.1), step(0.1, 0.25)):
+        assert _light(up, offsets, sky)(2.5) == _same(curve)
+
+    def spike(r):
+        ramp = 0.1 + 0.4 * np.clip((r - 1) / 3, 0, 1)
+        return ramp + 0.4 * np.exp(-(((r - 1.2) / 0.1) ** 2))
+
+    noisy = _light(up, offsets, spike)
+    assert noisy(3.5) == pytest.approx(0.1 + 0.4 * 2.5 / 3, rel=0.01)
+    assert noisy(1.2) < 0.3

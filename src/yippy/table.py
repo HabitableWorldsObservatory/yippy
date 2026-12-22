@@ -25,14 +25,12 @@ from optixstuff.light import (
 )
 from optixstuff.optics import AbstractOptics, Support
 from optixstuff.spectral import Band, within_band
-from scipy.interpolate import CubicSpline
 
 from ._jax_funcs import _safe_hypot
-from ._offax import LayoutKind
 from ._offjax import OffJAX
-from ._sky_trans import average_over_angle
+from ._sky_trans import average_sky
 from .coronagraph import Coronagraph
-from .sampling import STELLAR_RECONSTRUCTION, fraction_image
+from .sampling import fraction_image
 from .scene import BlendSceneOperator
 
 _MAX_READS = 4096
@@ -211,7 +209,7 @@ class TableOptics(AbstractOptics):
         radii = np.hypot(*nodes.T)
         self._first_offset = float(np.min(radii[radii > 0]))
         self.support = self._estimate_support(nodes)
-        self._sky = self._average_sky()
+        self._sky = average_sky(table.sky_trans, table._offaxis_backend.type)
 
         placed_nm = self._placed_nm or self.band.low_nm
         native = self._place_cells()
@@ -298,19 +296,6 @@ class TableOptics(AbstractOptics):
             "delivered images of the outermost sources, for a source beyond them. "
             "Their stamps may end far from the source.",
         )
-
-    def _average_sky(self) -> NativeImage:
-        """Average the delivered sky map over the symmetry of the table."""
-        sky, backend = self.table.sky_trans, self.table._offaxis_backend
-        data = np.asarray(sky.data)
-        if backend.type == LayoutKind.RADIAL:
-            distance = np.asarray(sky.grid.radius())
-            radius = np.arange(0, distance.max(), sky.grid.step / 2)
-            data = CubicSpline(radius, average_over_angle(sky, radius))(distance)
-        elif backend.type == LayoutKind.QUARTER and sky.grid.is_geometric:
-            data = (data + data[:, ::-1] + data[::-1] + data[::-1, ::-1]) / 4
-        data = as_float_leaf(data)
-        return replace(sky, data=data, reconstruction=STELLAR_RECONSTRUCTION)
 
     def _place_cells(self) -> PixelGrid:
         """Return the largest square of native cells that the table can place."""

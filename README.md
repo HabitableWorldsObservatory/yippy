@@ -200,12 +200,14 @@ routes read the stored PSF grid.
 ## Between the offsets of a package
 
 At a delivered offset `source_psfs` returns the delivered image. Between offsets it
-moves the images around the source to it and mixes them. Where the light of a
-source rises by more than a tenth from one offset to the next, it follows the sky
-transmission map of the package, and elsewhere a monotone curve through the
-totals of the images. The shape of the image is mixed from the shapes in the same
-proportion. A package whose offsets form a square lattice is mixed in proportion
-to the distance.
+moves the images around the source to it and mixes them. Where the light of a source
+changes by more than a tenth from one image to the next, it covers the same share of
+that change as the sky transmission map does on the way: along a ring of offsets from
+angle to angle, and from ring to ring in the direction of the source. The shapes are
+mixed with the same shares, each divided by its own light. A mask may thus cut in
+farther along one axis than along the other, or on one side alone. Where the map does
+not show the change of the light, a monotone curve through the totals of the images is
+used. `yippy._blend.OffsetBlend` has the conditions and what it cannot do.
 
 For an error of 1 percent in the light within 0.7 lambda/D of a source, deliver
 offsets
@@ -216,10 +218,15 @@ offsets
 
 which takes 23 to 29 offsets along one axis out to 30 lambda/D. A package on
 rings needs an image every 30 degrees, and every 15 degrees within 1.6 lambda/D
-if single pixels matter. These numbers come from coronagraphs of second, fourth
-and sixth order with a closed form, and hold where a source keeps over a tenth of
-its light. The sky map should be free of noise: a scatter of 3 percent, as in the
-public packages, costs up to 1.5 percent of the light.
+if single pixels matter. A mask that differs between directions needs the same
+distances along a ring as from ring to ring, wherever its light changes with the
+angle. Images 30 degrees apart then leave errors of up to 5 percent in the light at
+most places, and of 30 percent beside its farthest edge. These numbers come from
+coronagraphs of second, fourth and sixth order with a closed form, and hold where a
+source keeps over a tenth of its light. The sky map should be free of noise: a
+scatter of 3 percent, as in the public packages, costs up to 1.5 percent of the
+light, and up to 10 where a mask differs between directions, because the map cannot
+be averaged over the circle.
 
 ## Performance records
 

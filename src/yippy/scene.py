@@ -17,8 +17,7 @@ from ._jax_funcs import (
     _FRACTION_TOL,
     _whole_pixel_shift,
     blend_pad,
-    idw_read_plan,
-    separable_read_plan,
+    read_plan,
 )
 from .logger import logger
 
@@ -222,19 +221,8 @@ def _plan_operands(backend):
     scale, so a product with a new pixel scale compiles the reader once more.
     """
     scale = float(backend.pixel_scale_lod.value)
-    xsym, ysym = bool(backend.x_symmetric), bool(backend.y_symmetric)
-    if backend.type == "1d":
-        offsets = tuple(
-            np.asarray(a)
-            for a in (backend.x_offsets, backend.y_offsets, backend.offset_to_flat_idx)
-        )
-    else:
-        offsets = (
-            np.asarray(backend.flat_x_offsets),
-            np.asarray(backend.flat_y_offsets),
-            None,
-        )
-    return offsets, (scale, xsym, ysym, backend.type)
+    symmetric = bool(backend.x_symmetric), bool(backend.y_symmetric)
+    return np.asarray(backend.flat_offsets), (scale, *symmetric, backend.type)
 
 
 def _backend_token(backend):
@@ -242,9 +230,8 @@ def _backend_token(backend):
     offsets, switches = _plan_operands(backend)
     digest = hashlib.blake2b(digest_size=8)
     digest.update(repr((switches, tuple(backend.flat_psfs.shape))).encode())
-    for a in (*offsets, *jax.tree.leaves(backend.blend)):
-        if a is not None:
-            digest.update(np.ascontiguousarray(a).tobytes())
+    for a in (offsets, *jax.tree.leaves(backend.blend)):
+        digest.update(np.ascontiguousarray(a).tobytes())
     return digest.hexdigest()
 
 
@@ -255,36 +242,10 @@ def _read_plan_chunk(x, y, offsets, blend, switches):
     The offsets are arguments, not closed-over constants, so that a second product
     of the same table shape reuses the compiled reader.
     """
-    scale, xsym, ysym, kind = switches
-    x_offsets, y_offsets, indices = offsets
-
-    def read(x, y):
-        if kind == "1d":
-            return separable_read_plan(
-                x,
-                y,
-                scale,
-                like(x_offsets, x),
-                like(y_offsets, y),
-                indices,
-                xsym,
-                ysym,
-                "1d",
-                blend,
-            )
-        return idw_read_plan(
-            x,
-            y,
-            scale,
-            like(x_offsets, x),
-            like(y_offsets, y),
-            xsym,
-            ysym,
-            kind,
-            blend,
-        )
-
-    return jax.vmap(read)(x, y)
+    offsets = like(offsets, x)
+    return jax.vmap(
+        lambda x, y: read_plan(x, y, switches[0], offsets, *switches[1:], blend)
+    )(x, y)
 
 
 def _blend_plan(backend, grid, valid, itemsize):

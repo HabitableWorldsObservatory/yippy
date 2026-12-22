@@ -39,7 +39,7 @@ from .performance import _iter_xaxis_positions, resolve_leakage_rule
 from .sampling import fraction_image
 
 # Sampling changes invalidate both cached performance and detector responses.
-_SAMPLING_CACHE_VERSION = 4
+_SAMPLING_CACHE_VERSION = 5
 
 # Namespace of automatically managed cache entries. Schema 2 keys every entry
 # by a digest of its complete calculation identity; entries from earlier

@@ -149,9 +149,9 @@ def mixture_core(package, coro, separation_lod, ratio):
     and fluxes, and the light inside a radius is a sum of closed forms.
     """
     nodes = np.sort(package.offsets[:, 0])
-    ring, weights = coro._offaxis_backend.blend(jnp.asarray(separation_lod))
+    index, weights = coro._offaxis_backend.blend(jnp.asarray(separation_lod))
     terms = []
-    for node, weight in zip(nodes[ring : ring + 2], np.asarray(weights), strict=True):
+    for node, weight in zip(nodes[np.asarray(index)], np.asarray(weights), strict=True):
         sigma = growth_sigma(node)
         flux = weight * package.psf_flux * package.occulter(node)
         terms.append((flux, sigma))

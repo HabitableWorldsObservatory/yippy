@@ -569,25 +569,17 @@ def test_plan_reader_compiles_once_across_builds(fixture, kind, request, tmp_pat
 
 def test_plan_reader_pads_without_changing_the_plan(syn_coro_2d):
     """Fails if padding the last chunk changes a position's plan beyond round-off."""
-    from yippy._jax_funcs import idw_read_plan
+    from yippy._jax_funcs import read_plan
     from yippy.scene import _plan_operands, _read_plan_chunk
 
     backend = syn_coro_2d._offaxis_backend
     offsets, switches = _plan_operands(backend)
-    scale, xsym, ysym, kind = switches
+    scale, *layout = switches
     x = jnp.asarray([0.3, -1.1, 2.0])
     y = jnp.asarray([0.7, 0.2, -1.5])
     direct = jax.vmap(
-        lambda a, b: idw_read_plan(
-            a,
-            b,
-            scale,
-            jnp.asarray(offsets[0]),
-            jnp.asarray(offsets[1]),
-            xsym,
-            ysym,
-            kind,
-            backend.blend,
+        lambda a, b: read_plan(
+            a, b, scale, jnp.asarray(offsets), *layout, backend.blend
         )
     )(x, y)
     padded = _read_plan_chunk(
