@@ -1,23 +1,31 @@
-"""Absolute units, admission and linearity of a delivered focal density."""
+"""A delivered table as an optic: units, marks, and which image serves which light."""
 
 from dataclasses import replace
 
+import closed_form as cf
 import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 from hwoutils.constants import arcsec2rad
-from hwoutils.conversions import lambda_d_to_arcsec
 from hwoutils.testing import ulps
 from optixstuff.grids import PixelGrid, SkyOrientation
-from optixstuff.light import PIXEL_UNKNOWN, BandRule, Pose
+from optixstuff.light import (
+    PIXEL_UNKNOWN,
+    SOURCE_LEFT_OUT,
+    BandRule,
+    Pose,
+    is_unknown,
+)
+from optixstuff.optics import AbstractOptics
 from optixstuff.spectral import Band
 from optixstuff.testing_optics import check_optics
 from synthetic_yip import STELLAR_LEVEL, write_synthetic_yip
 
-from yippy import BlendSceneOperator, SceneCoronagraph, open_yip
+from yippy import open_yip
 from yippy.table import TableOptics
+from yippy.testing import _disk_average
 
 try:
     import ineedvalidation as vv
@@ -25,54 +33,69 @@ except ModuleNotFoundError:
     vv = None
 
 
-LOD = lambda_d_to_arcsec(1.0, 500.0, 6.0)
+LOD = cf.FRAME.lod_to_arcsec(500.0)
+NODE = jnp.array([500.0])
+
+
+@pytest.fixture(scope="module")
+def radial(tmp_path_factory):
+    """The closed form along one axis."""
+    return cf.write_closed_form(tmp_path_factory.mktemp("yip") / "radial")
+
+
+@pytest.fixture(scope="module")
+def optic(radial):
+    """The closed form along one axis as an optic."""
+    return TableOptics(radial)
 
 
 @pytest.mark.medium(reason="compiled optical contract including forward and reverse AD")
-def test_table_optics(syn_coro_2d):
-    """Fails if a pose moves the source on the mask or the scene loses units.
+def test_shared_contract(tmp_path):
+    """Fails if a pose moves the source on the mask or a star is not made of points.
 
-    The Gaussian passes nearly one at this offset. Allow 10 percent for
-    attenuation and cropping. The finite stamp and the linear blend's
-    clipping leave 1.06e-4 of peak beyond the optical cutoff. The supplied
-    constant stellar maps end at 0.2 lambda/D, so 0.21 uses disk quadrature.
+    The leak grows as the fourth power of the offset, so seven points, here at delivered
+    offsets, average the disk of a star but for the higher powers. The cells end 5.6
+    lambda/D from the axis. Sky beyond them and the reading beside the mask make up to
+    15 percent of the even sky. A point is clipped at zero and a map of cells is not,
+    which is worth 1e-6 of the peak. The end of the stamp leaves waves above the cutoff.
     """
-    table = syn_coro_2d
-    cells = PixelGrid.regular(
-        (4, 4), table.grid.step, "lod", center=(-13.5, -4.5), frame=table.grid.frame
-    )
-    operator = BlendSceneOperator.from_backend(table._offaxis_backend, cells)
-    optic = TableOptics(SceneCoronagraph(table, (operator,), cells))
-    grid = PixelGrid.regular((24, 30), 0.4 * LOD, "arcsec")
-    rule = BandRule([500.0], [1.0], Band(499.5, 500.5))
+    ring = np.sqrt(2 / 3) * 0.25
+    radii = (0.1, ring, 0.5, 0.8, 1.1, 1.4, 1.8, 2.2, 3.0, 5.0, 8.0)
+    table = cf.write_closed_form(tmp_path / "quadrant", cf.rings(radii), removed=3)
+    cells = PixelGrid.regular((15, 15), 0.75 * LOD, "arcsec")
+    source = np.array([3.3, 1.45])
     check_optics(
-        optic,
-        grid,
-        rule,
-        offset_arcsec=LOD * np.array([3.72, 1.53]),
-        edge_arcsec=LOD * np.array([6.0, 1.0]),
-        beyond_arcsec=LOD * np.array([6.1, 1.0]),
+        TableOptics(table, cells_arcsec=cells),
+        PixelGrid.regular((24, 27), 0.37 * LOD, "arcsec"),
+        BandRule([500.0], [1.0], Band(499.5, 500.5)),
+        offset_arcsec=LOD * source,
+        edge_arcsec=LOD * np.array([8.0, 0.0]),
+        beyond_arcsec=LOD * np.array([8.1, 0.0]),
         refused_nm=501.0,
-        throughput=1.0,
-        diameter_arcsec=0.21 * LOD,
+        throughput=1.02 * cf.transmission(np.hypot(*source), removed=3),
+        diameter_arcsec=0.5 * LOD,
         pose=Pose(LOD * np.array([0.12, -0.08])),
-        band_rtol=2e-4,
+        rtol=3e-6,
+        spilled=0.15,
+        sky_rtol=0.15,
+        band_rtol=1e-3,
+        average_rtol=0.1,
     )
 
 
-def test_mask_coordinates_and_calibrated_star(syn_coro_2d, synthetic_2d):
-    """Fails if a reflected PSF, a calibrated star or its area factor is lost.
+def test_mask_coordinates_and_delivered_star(syn_coro_2d, synthetic_2d):
+    """Fails if a mirrored image, a delivered star or an area factor is lost.
 
-    A source at a stored node and a pose of one pixel have an analytic
-    Gaussian density at all pixel centers. Allow 128 roundings at peak
-    for the FFT shift and reconstruction. Roll is already in the offset.
+    A source at a delivered offset and a pose of one pixel have a Gaussian density at
+    all pixel centers. Allow 128 roundings at peak for the Fourier shift and
+    reconstruction. A star of diameter zero is a star and not a point.
     """
     optic = TableOptics(syn_coro_2d)
     grid = replace(syn_coro_2d.grid.to_arcsec(500.0), orientation=SkyOrientation(37))
     step = synthetic_2d.pixscale
     shift = Pose([grid.step, 0.0])
     source = LOD * jnp.array([-3.0, 1.0])
-    image = optic.columns(source, None, [500.0], grid, pose=shift)
+    image = optic.columns(source, None, NODE, grid, pose=shift)
     x, y = grid.coordinates()
     r2 = (x / LOD + 3 - step) ** 2 + (y / LOD - 1) ** 2
     variance = synthetic_2d.psf_sigma_lod**2
@@ -83,87 +106,212 @@ def test_mask_coordinates_and_calibrated_star(syn_coro_2d, synthetic_2d):
     assert image.status[32, 32] == 0
     assert image.cutoff == 1 / LOD
     turned = replace(grid, basis=((0, -grid.step), (grid.step, 0)))
-    rotated = optic.columns(source, None, [500.0], turned, pose=shift)
+    rotated = optic.columns(source, None, NODE, turned, pose=shift)
     np.testing.assert_allclose(
         rotated.data, np.rot90(expected), rtol=0, atol=ulps(128, peak)
     )
 
-    star = optic.columns([0.0, 0.0], 0.1 * LOD, [500.0], grid)
     level = STELLAR_LEVEL / (step * LOD) ** 2
-    np.testing.assert_allclose(star.data, level, rtol=0, atol=ulps(32, level))
-    assert not np.any(star.status[3:-3, 3:-3])
+    for diameter in (0.0, 0.1):
+        star = optic.columns([0.0, 0.0], diameter * LOD, NODE, grid)
+        np.testing.assert_allclose(star.data, level, rtol=0, atol=ulps(32, level))
+        assert not np.any(star.status[3:-3, 3:-3])
 
 
 if vv is not None:
-    test_mask_coordinates_and_calibrated_star = vv.seam("yippy", "optixstuff")(
+    test_mask_coordinates_and_delivered_star = vv.seam("yippy", "optixstuff")(
         vv.case("coronagraph-table-contract", "code-verification")(
-            test_mask_coordinates_and_calibrated_star
+            test_mask_coordinates_and_delivered_star
         )
     )
 
 
-def test_fixed_wavelengths_and_scaling(tmp_path, syn_coro_1d):
-    """Fails if a missing map is silently substituted or a scale is frozen.
+def test_star_beside_the_axis(optic):
+    """Fails if a pointing error turns the leak of a star into blended points.
 
-    Two stellar levels differ by a factor of three before the squared
-    angular conversion. A single scaled product keeps its own level.
+    The leak grows as the sixth power of the offset, and blends of the first images are
+    a thousand times too bright. The equal star has the right mean square distance and
+    not the right mean sixth power, which costs up to a factor of 2.1 in the mean leak.
     """
-    cards = dict.fromkeys(("LAMBDA", "MINLAM", "MAXLAM"), 600.0)
-    package = write_synthetic_yip(
-        tmp_path / "red",
-        stellar_level=3 * STELLAR_LEVEL,
-        header_overrides=dict.fromkeys(("offaxis_psfs", "stellar_intensity"), cards),
-    )
-    red = open_yip(package.path).prepare()
-    fixed = TableOptics((syn_coro_1d, red))
-    band = Band(500.0, 600.0)
-    rule = BandRule([500.0, 600.0], [45.0, 55.0], band)
-    np.testing.assert_array_equal(fixed.coarse(rule, 1).nodes_nm, [600.0])
+    grid = PixelGrid.regular((40, 40), LOD / 4, "arcsec")
+    x, y = (np.asarray(axis) / LOD for axis in grid.coordinates())
+    dark = (np.hypot(x, y) > 2.5) & (np.hypot(x, y) < 4.8)
+    image = cf.images(x[dark], y[dark])
+
+    @eqx.filter_jit
+    def leak(at, diameter):
+        star = optic.columns(jnp.stack([at, 0.0]), diameter, NODE, grid)
+        return jnp.mean(star.data[dark]), star.status
+
+    def read(at, diameter):
+        return leak(jnp.asarray(at) * LOD, jnp.asarray(diameter) * LOD)
+
+    for diameter, at in (
+        (0.03, 0.0),
+        (0.03, 0.02),
+        (0.03, 0.1),
+        (0.0, 0.1),
+        (0.1, 0.1),
+    ):
+        truth = _disk_average(lambda u, v: image(at + u, v), diameter, 8, 32)  # noqa: B023
+        found, status = read(at, diameter)
+        assert 1 / 2.1 < found * LOD**2 / np.mean(truth) < 2.1, (diameter, at)
+        assert not np.any(status)
+
+    for argnum in (0, 1):
+        slope = jax.jacfwd(leak, argnums=argnum, has_aux=True)
+        assert np.isfinite(slope(jnp.asarray(0.0), jnp.asarray(0.0))[0])
+
+
+def test_star_without_a_delivered_image(optic):
+    """Fails if a star beyond the diameters is read from the images beside the axis.
+
+    Far from the axis it is seven points. On it, or when one of the seven falls short of
+    the first offset, nothing is known of the image, however far from the star.
+    """
+    grid = PixelGrid.regular((8, 8), 0.5 * LOD, "arcsec")
+    unknown = optic.columns([0.0, 0.0], 1.5 * LOD, NODE, grid)
+    assert np.all(is_unknown(unknown.status)) and not np.any(unknown.data)
+    crossing = optic.columns([0.5 * LOD, 0.0], 1.1 * LOD, NODE, grid)
+    assert np.all(is_unknown(crossing.status))
+
+    at, diameter = np.array([4.0, 0.0]), 1.5
+    star = optic.columns(LOD * at, diameter * LOD, NODE, grid)
+    turn = np.pi / 3 * np.arange(6)
+    ring = np.sqrt(2 / 3) * diameter / 2 * np.stack([np.cos(turn), np.sin(turn)])
+    points = [optic.columns(LOD * (at + p), None, NODE, grid).data for p in ring.T]
+    middle = optic.columns(LOD * at, None, NODE, grid).data
+    expected = middle / 4 + sum(points) / 8
+    np.testing.assert_allclose(star.data, expected, rtol=0, atol=ulps(16, middle.max()))
+    assert not np.any(star.status)
+
+
+@pytest.mark.parametrize("kind", ["radial", "quadrant"])
+def test_even_sky_is_the_delivered_map(tmp_path, kind):
+    """Fails if the noise of a map, its unit or the sky beyond the cells is wrong.
+
+    A part that changes sign through the center is noise for either symmetry. The cubic
+    spline of the samples is right to 2e-3 where the transmission bends most, and moved
+    by a quarter of a pixel here.
+    """
+    offsets = cf.OFFSETS_LOD if kind == "radial" else cf.rings((0.5, 1.5, 4.0, 8.0))
+    axis = np.asarray(PixelGrid.focal(80, 0.25, cf.FRAME).regular_axes()[0])
+    x, y = np.meshgrid(axis, axis)
+    sky = cf.transmission(np.hypot(x, y)) + 0.1 * np.tanh(x) * np.cos(y)
+    optic = TableOptics(cf.write_closed_form(tmp_path / "yip", offsets, sky=sky))
+    grid = PixelGrid.regular((30, 30), 0.3 * LOD, "arcsec")
+    pose = Pose([LOD / 16, 0.0])
+    image = optic.uniform(jnp.array([3.0]), NODE, grid, pose=pose)
+    u, v = (np.asarray(axis) / LOD for axis in grid.coordinates())
+    expected = 3 * arcsec2rad**2 * cf.transmission(np.hypot(u - 1 / 16, v))
+    np.testing.assert_allclose(image.data, expected, rtol=0, atol=3e-3 * expected.max())
+    assert not np.any(image.status) and image.axes == ()
+
+
+def test_one_wavelength_and_scaling(syn_coro_1d):
+    """Fails if a missing wavelength is silently served or a scale is frozen.
+
+    The level of a star keeps its fraction per lambda/D, so its density per square
+    arcsec falls as the square of the wavelength.
+    """
     grid = PixelGrid.regular((4, 4), LOD / 4, "arcsec")
 
     @eqx.filter_jit
     def levels(optic, nodes):
-        return optic.columns(jnp.zeros(2), 0.1 * LOD, nodes, grid).data[:, 1, 1]
+        return optic.columns(jnp.zeros(2), 0.1 * LOD, nodes, grid).data[..., 1, 1]
 
+    nodes = jnp.array([500.0, 600.0])
     expected = STELLAR_LEVEL / (LOD / 4 * np.array([1.0, 1.2])) ** 2
+    scaled = TableOptics(syn_coro_1d, band=Band(500.0, 600.0))
     np.testing.assert_allclose(
-        levels(fixed, rule.nodes_nm),
-        expected * [1, 3],
-        rtol=0,
-        atol=ulps(128, expected.max()),
+        levels(scaled, nodes), expected, rtol=0, atol=ulps(128, expected.max())
     )
-    scaled = TableOptics(syn_coro_1d, band=band)
+    alone = TableOptics(syn_coro_1d)
     np.testing.assert_allclose(
-        levels(scaled, rule.nodes_nm), expected, rtol=0, atol=ulps(128, expected.max())
+        levels(alone, NODE), expected[0], rtol=0, atol=ulps(128, expected[0])
     )
     with pytest.raises(RuntimeError, match="no table"):
-        jax.block_until_ready(levels(fixed, jnp.array([500.0, 550.0])))
+        jax.block_until_ready(levels(alone, nodes))
+    rule = BandRule([500.0, 600.0], [45.0, 55.0], Band(500.0, 600.0))
+    assert np.all(np.isin(alone.coarse(rule, 1).nodes_nm, rule.nodes_nm))
 
 
-def test_missing_dark_cells(syn_coro_1d):
-    """Fails if a zero flux erases the status of an unplaceable cell.
+def test_average_in_another_band(tmp_path):
+    """Fails if a band average is refused outside its own band or placed off center.
 
-    Compare a prepared scene with two point reads, one beyond the hull.
-    The analytic solid angle is the square of the angular pitch in radians.
-    The point reader clips ringing that a linear render retains. Measured
-    peak error for this lone source was 1.24e-6.
+    The table averages 450 to 550 nm. In a band centered on 660 nm the source and the
+    samples scale by 1.32, and the cutoff with the blue edge of the average.
     """
-    t = syn_coro_1d
-    cells = PixelGrid.regular(
-        (1, 2), 0.25, "lod", center=(-23.5, 0.0), frame=t.grid.frame
+    table = cf.write_closed_form(tmp_path / "yip", band_nm=(450.0, 550.0))
+    own, moved = TableOptics(table), TableOptics(table, band=Band(600.0, 720.0))
+    grid = PixelGrid.regular((12, 12), LOD / 2, "arcsec")
+    wide = PixelGrid.regular((12, 12), 1.32 * LOD / 2, "arcsec")
+    at = LOD * np.array([2.0, 1.0])
+    here = own.columns(at, None, [470.0, 530.0], grid)
+    there = moved.columns(1.32 * at, None, [610.0, 700.0], wide)
+    assert here.axes == there.axes == ()
+    np.testing.assert_allclose(
+        there.data * 1.32**2, here.data, rtol=0, atol=ulps(256, here.data.max())
     )
-    op = BlendSceneOperator.from_backend(t._offaxis_backend, cells)
-    optic = TableOptics(SceneCoronagraph(t, (op,), cells))
-    grid = PixelGrid.regular((5, 25), LOD / 4, "arcsec", center=(0, 2))
-    nodes = jnp.array([500.0])
-    good, lost = [
-        optic.columns([x * LOD, 0.0], None, nodes, grid) for x in (5.875, 6.125)
-    ]
-    dark = optic.apply(jnp.zeros((1, 1, 2)), nodes, grid)
-    np.testing.assert_array_equal(dark.status, good.status | lost.status)
-    sky = optic.uniform(jnp.ones(1), nodes, grid)
-    expected = good.data * (LOD / 4 * arcsec2rad) ** 2
-    np.testing.assert_allclose(sky.data, expected, rtol=0, atol=3e-6 * expected.max())
+    assert here.cutoff == pytest.approx(1 / (0.9 * LOD))
+    assert there.cutoff == pytest.approx(1 / (1.32 * 0.9 * LOD))
+    with pytest.raises(ValueError, match="fractional width"):
+        TableOptics(table, band=Band(500.0, 800.0))
+
+
+def test_cells(optic, radial):
+    """Fails if ordinary light marks an image or a cell without a place does not.
+
+    The default square ends within a cell of the last source, 8 lambda/D out, and leaves
+    nothing out. Wider cells do. Their marks from the nearest one must be those of the
+    contract, which adds up the marks of every cell. A single cell renders with ringing
+    below zero, which a point clips: 3e-6 of the peak.
+    """
+    grid = PixelGrid.regular((7, 19), LOD / 2, "arcsec", center=(0, 3))
+    cells = optic.cells(grid)
+    half = float(np.max(cells.coordinates()[0])) / LOD
+    assert 8 / np.sqrt(2) - 0.25 < half <= 8 / np.sqrt(2)
+    light = jnp.ones((1, *cells.shape))
+    assert not np.any(optic.apply(light, NODE, grid).status)
+
+    wide = PixelGrid.regular((3, 13), 1.5 * LOD, "arcsec")
+    optic = TableOptics(radial, cells_arcsec=wide)
+    pose = Pose([0.3 * LOD, 0.0])
+    light = jnp.zeros((1, *wide.shape)).at[0, 1, 9].set(1.0)
+    fast = optic.apply(light, NODE, grid, pose=pose)
+    slow = AbstractOptics.apply(optic, light, NODE, grid, pose=pose)
+    np.testing.assert_array_equal(fast.status, slow.status)
+    assert np.any(is_unknown(fast.status)) and np.all(fast.status & SOURCE_LEFT_OUT)
+    assert not np.all(is_unknown(fast.status))
+    peak = float(slow.data.max())
+    np.testing.assert_allclose(fast.data, slow.data, rtol=0, atol=3e-6 * peak)
+
+
+def test_refuse_a_long_sum(syn_coro_1d):
+    """Fails if one image scaled over a band streams its default cells for hours."""
+    optic = TableOptics(syn_coro_1d, band=Band(500.0, 600.0))
+    grid = PixelGrid.regular((4, 4), LOD, "arcsec")
+    light = jnp.ones((8, *optic.cells(grid).shape))
+    with pytest.raises(ValueError, match="single cells"):
+        optic.apply(light, jnp.linspace(500.0, 600.0, 8), grid)
+    many = PixelGrid.regular((65, 65), LOD / 9, "arcsec")
+    with pytest.raises(ValueError, match="single cells"):
+        TableOptics(syn_coro_1d, band=Band(500.0, 600.0), cells_arcsec=many)
+
+
+def test_support_is_of_the_last_source(optic):
+    """Fails if sources beside the mask set the light of a source beyond the table.
+
+    The image of the source at 8 lambda/D is known, and its light beyond 4 lambda/D from
+    it is largest at the first maximum there.
+    """
+    axis = np.asarray(optic.table.grid.regular_axes()[0])
+    x, y = np.meshgrid(axis, axis)
+    far = np.hypot(x - 8, y) > 4
+    expected = np.max(cf.images(x, y)(8.0, 0.0)[far]) / LOD**2
+    found = optic.support.leak_estimate_per_arcsec2
+    np.testing.assert_allclose(found, expected, rtol=1e-6)
+    np.testing.assert_allclose(optic.support.radius_arcsec, 4 * LOD, rtol=1e-12)
 
 
 @pytest.mark.parametrize("kind", ["integral", "mean", "undersampled"])
