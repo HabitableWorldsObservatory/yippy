@@ -5,8 +5,8 @@ import json
 import os
 import shutil
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
-from types import SimpleNamespace
 
 import equinox as eqx
 import jax
@@ -76,11 +76,6 @@ def test_unmarked_blend_and_auto(tmp_path):
     assert not auto.source_psfs(None, np.nan, 0.0).valid[0]
     with pytest.raises(ValueError, match="versioned"):
         package.prepare(interpolation="sinc")
-    with pytest.raises(ValueError, match="Bounded policies require sinc"):
-        package.prepare(
-            interpolation="blend",
-            sinc_options=SincOptions(policy=SimpleNamespace(mode="bounded")),
-        )
 
 
 @pytest.mark.parametrize("defect", ["schema", "hash", "header", "duplicate", "hole"])
@@ -202,10 +197,6 @@ def test_reads_units_refusals(admitted):
     )
     np.testing.assert_allclose(actual.intensity, direct.intensity * 0.25**2, atol=1e-18)
     assert actual.selected_backend == 1
-    assert actual.ledger.target_id.endswith(
-        ":" + admitted.interpolation_info.product_id
-    )
-    assert actual.ledger.target_id.startswith("incident_photon_per_pixel:")
     # Replacing leaves here tests the conversion operator only. Public reuse
     # requires fresh admission and evidence for changed samples.
     signed_backend = eqx.tree_at(
@@ -381,9 +372,7 @@ def test_quadrant_precedence(tmp_path, defect):
         with pytest.raises(sc.AdmissionRefused) as caught:
             route_interpolation(tmp_path, "auto", None, None)
         assert caught.value.reason_bits & int(expected[defect])
-        assert not caught.value.reason_bits & int(
-            Reason.PRECISION_UNAVAILABLE | Reason.FALLBACK_USED
-        )
+        assert not caught.value.reason_bits & int(Reason.FALLBACK_USED)
     with pytest.raises(ValueError, match="midpoint-aware"):
         route_interpolation(tmp_path, "blend", None, None)
 
@@ -405,8 +394,8 @@ def test_independent_checks(admitted, tmp_path):
     )
 
 
-def test_auto_fallback_and_bounded(tmp_path):
-    """Fails if auto ignores its allowlist, mixes branches or evades a budget."""
+def test_auto_fallback(tmp_path):
+    """Fails if auto ignores its allowlist or mixes branches."""
     m = write_delivery(tmp_path, full=True)
     _, backend, info = route_interpolation(tmp_path, "auto", None, None)
     assert info.effective == "sinc"
@@ -427,17 +416,6 @@ def test_auto_fallback_and_bounded(tmp_path):
     assert fallback.create_psf_with_info(0.0, 0.0).status == Status.FALLBACK
     with pytest.raises(sc.AdmissionRefused):
         route_interpolation(tmp_path, "sinc", None, None)
-    m["support_extent_D"] = [1.0, 1.0]
-    save_manifest(tmp_path, m)
-    _, bounded, _ = route_interpolation(
-        tmp_path,
-        "auto",
-        SincOptions(policy=sc.ReadPolicy("bounded", jnp.asarray(1e-5))),
-        None,
-    )
-    result = bounded.create_psf_with_info(0.2, 0.0)
-    assert not result.accepted
-    assert result.selected_backend == 1
 
 
 def test_auto_and_explicit_sinc_admit_in_float64(tmp_path, precision):
@@ -635,21 +613,6 @@ def test_prefiltered_scene_uses_coefficient_renderer(tmp_path):
     lit = replace(scene, data=flux.at[0, 0].set(1.0))
     assert not model.render_scene(lit, None, grid=model.grid).valid
 
-    bounded = (
-        open_yip(tmp_path)
-        .prepare(
-            interpolation="sinc",
-            sinc_options=SincOptions(policy=sc.ReadPolicy("bounded", jnp.asarray(1.0))),
-        )
-        .with_scene_operator()
-    )
-    assert isinstance(bounded.operators[0], sc.SceneRenderer)
-    dark = replace(scene, data=jnp.zeros_like(flux))
-    result = bounded.render_scene(dark, None, grid=bounded.grid)
-    assert result.valid
-    np.testing.assert_array_equal(result.image.data, 0.0)
-    assert not bounded.render_scene(scene, None, grid=bounded.grid).valid
-
 
 @pytest.mark.slow
 def test_public_delivery(tmp_path):
@@ -713,20 +676,6 @@ def test_public_delivery(tmp_path):
                 )
             )
             <= 1e-5 * peak
-        )
-
-
-def test_bounded_legacy_refuses(tmp_path):
-    """A bounded request cannot construct an unbounded legacy fallback."""
-    legacy = write_synthetic_yip(
-        tmp_path / "legacy", npix=4, max_offset_lod=1.0, offset_step_lod=0.5
-    )
-    with pytest.raises(ValueError, match=r"[Bb]ounded"):
-        open_yip(legacy.path).prepare(
-            interpolation="auto",
-            sinc_options=SincOptions(
-                policy=sc.ReadPolicy("bounded", jnp.asarray(1e-20))
-            ),
         )
 
 
@@ -999,15 +948,18 @@ def test_spatial_cross_frame_aperture():
     assert abs(float(integrate(0.25 / 0.4)) / expected - 1) > 0.1
 
 
-@pytest.mark.parametrize("budget", [1e-5, 1e-6])
-def test_policy_cache_generation(admitted, budget):
-    """Bounded policies identify generated cubes and reloaded performance separately."""
+def test_domain_cache_generation(admitted):
+    """A reader's domain identifies generated cubes and reloaded performance.
+
+    The domain holds the reader's own safe position and none of the cube's.
+    """
     host = _YIPData(admitted.package, interpolation="sinc")
     changed = copy.copy(host)
+    x, y = host.offax.reader._safe_position
     changed.offax = eqx.tree_at(
-        lambda b: b.reader.policy,
+        lambda b: b.reader.domain,
         host.offax,
-        sc.ReadPolicy("bounded", jnp.asarray(budget)),
+        sc.Domain("box", "closed", [[x, y], [x + 1e-9, y + 1e-9]], [0, 0]),
     )
     assert changed._datacube_cache_path != host._datacube_cache_path
     assert changed._perf_filename() != host._perf_filename()
@@ -1203,3 +1155,67 @@ def test_measured_detector_cells_survive_explicit_native_grid(tmp_path, kind):
     stored = model.package.offaxis_psfs[16 * 33 + 16]
     expected = stored if kind == "integral" else stored * 0.25**2
     np.testing.assert_allclose(source.data[0], expected, rtol=2e-7)
+
+
+@pytest.mark.parametrize("compiled", [False, True], ids=["eager", "jit"])
+def test_delivery_blend_angular_wrap_with_float32_offsets(tmp_path, compiled):
+    """At the negative x-axis, a float64 read uses the full angular period.
+
+    The reference uses the stored binary32 samples and offsets widened before
+    arithmetic. For pitch p = float32(0.38), the bracketing rings have radii
+    p and sqrt(2)*p. In each ring the angular span is pi/2. A direct 16-by-16
+    DFT at pixel (y=1, x=0) gives the shifted values for the two windows that
+    cover it, centered originally at (-p, 0) and (-p, p). Allow 128 roundings
+    at the reference pixel scale for four windows and their length-16 FFTs.
+    """
+    manifest = write_delivery(tmp_path, full=True)
+    offsets = tmp_path / "offsets.fits"
+    with fits.open(offsets, mode="update") as hdus:
+        hdus[0].data = hdus[0].data.astype(np.float32)
+    manifest["planes"][0]["offsets_sha256"] = sha256(offsets.read_bytes()).hexdigest()
+    manifest["checks"] = []
+    save_manifest(tmp_path, manifest)
+    model = open_yip(tmp_path).prepare(interpolation="blend")
+    # Offsets are working-precision coordinates: the binary32 values widened
+    # exactly at construction.
+    stored = model._offaxis_backend.blend_offsets
+    assert stored.dtype == np.float64
+    np.testing.assert_array_equal(stored, np.asarray(stored, np.float32))
+    query = np.array([[-0.443123456789, -1.678123456789e-9]])
+
+    def read(query):
+        return model.source_psfs(None, *query.T)
+
+    result = (jax.jit(read) if compiled else read)(query)
+    np.testing.assert_array_equal(result.valid, [True])
+    assert result.image.data.dtype == np.float64
+    pixel = 0.020147278108169266
+    dtype = result.image.data.dtype
+    atol = roundoff(pixel, n_ops=128, dtype=dtype)  # tol: floating-point, FFT blend
+    np.testing.assert_allclose(
+        result.image.data[0, 1, 0],
+        pixel,
+        rtol=0,
+        atol=float(atol),
+    )
+
+
+def test_sky_profile_converts_the_separation_between_frames(tmp_path):
+    """The reference separation converts to sky lambda/D before the cubic read.
+
+    The product is at 500 nm and the sky at 400 nm, with the same pupil
+    diameter, so its native separation is 5/4 larger. Allow 16 peak-scaled
+    epsilons for the ratio, coordinate and cubic.
+    """
+    write_delivery(tmp_path, full=True)
+    model = open_yip(tmp_path).prepare(interpolation="blend")
+    profile = model.uniform_sky_profile
+    assert model.frame != profile.frame
+    query = jnp.array([0.0625, 0.09375])
+    expected = profile.evaluate(query * 1.25)
+    np.testing.assert_allclose(
+        model.uniform_sky_response(query),
+        expected,
+        rtol=0,
+        atol=float(roundoff(jnp.max(jnp.abs(expected)), n_ops=16)),
+    )

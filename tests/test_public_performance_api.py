@@ -13,7 +13,7 @@ from yippy import performance
 
 def test_documented_performance_names_are_exported():
     """Notebook imports and the measurement kernels are supported package API."""
-    names = {"stellar_intensity_curves", "core_separations"}
+    names = {"stellar_intensity_curves"}
     for notebook in Path("docs/examples").glob("*.ipynb"):
         for cell in json.loads(notebook.read_text())["cells"]:
             if cell["cell_type"] != "code":

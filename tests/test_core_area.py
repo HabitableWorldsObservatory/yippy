@@ -31,11 +31,12 @@ from scipy.interpolate import PchipInterpolator
 from scipy.optimize import brentq
 
 from yippy import open_yip
-from yippy.performance import CORE_STEP_LOD, core_separations
 
 # Separations (lambda/D) probed, on and between the tabulated offsets.
 GAUSSIAN_SEPARATIONS_LOD = (2.1, 2.37, 3.0, 3.62, 4.13, 5.05)
 TRUNC_RATIOS = (0.3, 0.5)
+# Quarter-lambda/D steps up to one core window from the image edge.
+SYNTHESIZED_SEPARATIONS_LOD = np.arange(0, 5.01, 0.25)
 
 # Offset grids of the Gaussian package: the default one puts every PSF center
 # on a pixel center (0.5 lambda/D steps on 0.25 lambda/D pixels), the other
@@ -186,7 +187,7 @@ def test_core_area_follows_the_synthesized_psf_between_offsets(growth_package, r
         coro.stellar_map(None, 0.0, grid=None),
         HalfMaximum(ratio),
         separations_lod=np.union1d(
-            core_separations(coro, CORE_STEP_LOD),
+            SYNTHESIZED_SEPARATIONS_LOD,
             np.asarray(coro._offaxis_backend.x_offsets),
         ),
     )
@@ -334,7 +335,7 @@ def test_core_throughput_follows_the_synthesized_psf_between_offsets(
         coro.stellar_map(None, 0.0, grid=None),
         HalfMaximum(ratio),
         separations_lod=np.union1d(
-            core_separations(coro, CORE_STEP_LOD),
+            SYNTHESIZED_SEPARATIONS_LOD,
             np.asarray(coro._offaxis_backend.x_offsets),
         ),
     )
@@ -557,19 +558,3 @@ def test_default_core_separations_are_the_package_offsets(growth_package):
     sep = coro.curves(rule).separation_lod
     nodes = np.unique(growth_package.offsets[:, 0])
     np.testing.assert_array_equal(sep, nodes[nodes >= 0])
-
-
-def test_synthesized_core_separations_remain_opt_in(growth_package):
-    """Explicit synthesis adds the quarter-lambda/D grid between native offsets."""
-    coro = open_yip(growth_package.path).prepare()
-    record = performance_curves(
-        lambda s: coro.off_axis_psf(None, s, grid=None),
-        coro.stellar_map(None, 0.0, grid=None),
-        HalfMaximum(0.5),
-        separations_lod=np.union1d(
-            core_separations(coro, CORE_STEP_LOD),
-            coro.curves().separation_lod,
-        ),
-    )
-    sep = record.separation_lod
-    np.testing.assert_array_equal(sep, np.append(np.arange(0, 5.01, 0.25), 6.0))

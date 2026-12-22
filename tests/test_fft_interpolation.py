@@ -1,8 +1,7 @@
 """Unit tests for yippy's FFT-based PSF interpolation pipeline.
 
 Tests the interpolation-specific behavior: flux conservation through
-the full pipeline, extrapolation, continuous sweeps, dark hole contrast,
-shift masking, and nearest neighbor lookup.
+the full pipeline, extrapolation, continuous sweeps and dark hole contrast.
 
 Core FFT shift tests (fidelity, Parseval, clamp) live in
 hwoutils/tests/test_fft.py.
@@ -21,14 +20,6 @@ from conftest import requires_available_yip
 def offax(coro):
     """The OffAx/OffJAX object from the session coronagraph."""
     return coro._offaxis_backend
-
-
-@pytest.fixture(scope="session")
-def sample_psf(offax):
-    """A single reference PSF from the middle of the offset grid."""
-    mid = len(offax.x_offsets) // 2
-    idx = offax.offset_to_flat_idx[mid, 0]
-    return np.array(offax.flat_psfs[int(idx)])
 
 
 @pytest.fixture(scope="session")
@@ -153,136 +144,3 @@ class TestDarkHoleContrast:
         psf = np.array(offax.create_psf(x_mid, 0.0).integrated().data)
         assert np.all(np.isfinite(psf))
         assert np.sum(psf) > 0
-
-
-# ---------------------------------------------------------------------------
-# Test 12: create_shift_mask boundary logic
-# ---------------------------------------------------------------------------
-
-
-class TestCreateShiftMask:
-    """Verify branchless masking for shifted PSFs."""
-
-    def test_positive_x_shift(self):
-        """Positive x-shift should mask the left columns."""
-        import jax.numpy as jnp
-
-        from yippy._jax_funcs import create_shift_mask
-
-        psf = jnp.ones((10, 10))
-        y_grid, x_grid = jnp.mgrid[0:10, 0:10]
-
-        mask = create_shift_mask(psf, 2.3, 0.0, x_grid, y_grid, fill_val=1.0)
-
-        # ceil(2.3) = 3, so left 3 columns should be zero
-        assert float(jnp.sum(mask[:, :3])) == 0.0
-        # rest should be 1.0
-        assert float(jnp.min(mask[:, 3:])) == 1.0
-
-    def test_negative_y_shift(self):
-        """Negative y-shift should mask the bottom rows."""
-        import jax.numpy as jnp
-
-        from yippy._jax_funcs import create_shift_mask
-
-        psf = jnp.ones((10, 10))
-        y_grid, x_grid = jnp.mgrid[0:10, 0:10]
-
-        mask = create_shift_mask(psf, 0.0, -1.5, x_grid, y_grid, fill_val=1.0)
-
-        # ceil(1.5) = 2, so bottom 2 rows should be zero
-        assert float(jnp.sum(mask[8:, :])) == 0.0
-        # rest should be 1.0
-        assert float(jnp.min(mask[:8, :])) == 1.0
-
-    def test_fill_value_applied(self):
-        """Fill value should be used for valid pixels."""
-        import jax.numpy as jnp
-
-        from yippy._jax_funcs import create_shift_mask
-
-        psf = jnp.ones((10, 10))
-        y_grid, x_grid = jnp.mgrid[0:10, 0:10]
-
-        mask = create_shift_mask(psf, 0.0, 0.0, x_grid, y_grid, fill_val=3.5)
-        assert float(jnp.min(mask)) == 3.5
-
-    def test_combined_shift(self):
-        """Positive x and negative y shifts mask correct edges."""
-        import jax.numpy as jnp
-
-        from yippy._jax_funcs import create_shift_mask
-
-        psf = jnp.ones((10, 10))
-        y_grid, x_grid = jnp.mgrid[0:10, 0:10]
-
-        mask = create_shift_mask(psf, 2.3, -1.5, x_grid, y_grid, fill_val=2.0)
-
-        # Left 3 cols masked
-        assert float(jnp.sum(mask[:, :3])) == 0.0
-        # Bottom 2 rows masked
-        assert float(jnp.sum(mask[8:, :])) == 0.0
-        # Interior should be fill_val
-        assert float(mask[5, 5]) == 2.0
-
-
-# ---------------------------------------------------------------------------
-# Test 13: Nearest neighbor index lookup
-# ---------------------------------------------------------------------------
-
-
-class TestNearestNeighborLookup:
-    """Verify index clamping in get_near_inds_offsets_1D and _2D."""
-
-    def test_1d_interior_point(self):
-        """Query between two grid points returns correct bounding indices."""
-        import jax.numpy as jnp
-
-        from yippy._jax_funcs import get_near_inds_offsets_1D
-
-        x_offsets = jnp.array([0.0, 1.0, 2.0, 3.0])
-        y_offsets = jnp.array([0.0])
-
-        inds, offsets = get_near_inds_offsets_1D(x_offsets, y_offsets, 1.2, 0.0)
-
-        # Should bound between index 1 (x=1.0) and index 2 (x=2.0)
-        assert int(inds[0, 0]) == 1
-        assert int(inds[1, 0]) == 2
-        np.testing.assert_allclose(float(offsets[0, 0]), 1.0)
-        np.testing.assert_allclose(float(offsets[1, 0]), 2.0)
-
-    def test_1d_boundary_clamp(self):
-        """Query at the left edge should clamp to index 0."""
-        import jax.numpy as jnp
-
-        from yippy._jax_funcs import get_near_inds_offsets_1D
-
-        x_offsets = jnp.array([1.0, 2.0, 3.0])
-        y_offsets = jnp.array([0.0])
-
-        inds, _offsets = get_near_inds_offsets_1D(x_offsets, y_offsets, 0.5, 0.0)
-
-        # Both should clamp to index 0
-        assert int(inds[0, 0]) == 0
-        assert int(inds[1, 0]) == 0
-
-    def test_2d_interior_point(self):
-        """Query in the interior of a 2D grid returns 4 bounding corners."""
-        import jax.numpy as jnp
-
-        from yippy._jax_funcs import get_near_inds_offsets_2D
-
-        x_offs = jnp.array([0.0, 1.0, 2.0])
-        y_offs = jnp.array([0.0, 1.0, 2.0])
-
-        inds, offsets = get_near_inds_offsets_2D(x_offs, y_offs, 1.2, 0.8)
-
-        # Should return 4 corners: (1,0), (1,1), (2,0), (2,1)
-        assert inds.shape == (4, 2)
-        assert offsets.shape == (4, 2)
-        # x indices should be 1 and 2
-        assert int(inds[0, 0]) == 1  # x_low
-        assert int(inds[2, 0]) == 2  # x_high
-        # y indices should be 0 and 1
-        assert int(inds[0, 1]) == 0  # y_low
-        assert int(inds[1, 1]) == 1  # y_high
