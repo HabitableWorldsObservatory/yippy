@@ -2,11 +2,27 @@
 
 A sinc delivery is a directory of sampled off-axis planet PSFs that a coronagraph
 designer propagates at positions chosen by the reader, plus a manifest that declares
-what the samples mean. The reader is selected by the file-free `yippy.sinc` engine, which is
+what the samples mean. The reader is selected by the file-free `sinchole` engine, which is
 loaded through yippy with `open_yip(path).prepare(interpolation="sinc")`. This page is the
 complete contract for schema `sinc-delivery-0.1`. The parser in
 `yippy.delivery.format` is the source of truth, and the notes below say which fields the
 parser reads and which it only carries along.
+
+## Choosing a reader
+
+Use `open_yip(path).prepare(interpolation="sinc")` to require an admitted
+table. With `"auto"`, yippy can fall back to the blend for a full rectangle.
+A quadrant delivery has no blend fallback. A damaged file or a conflicting
+header raises an error in either mode. Check `coro.interpolation_info` for
+the selected backend and the reason for a fallback.
+
+For multiple planes, select one with `open_yip(path, product_id=...)`.
+Pass `sinc_options=SincOptions(...)` to `prepare` to narrow the domain,
+set a memory budget or request a tap count. Enable JAX x64 before building
+the reader. The [sinchole guide](https://sinchole.readthedocs.io/en/latest/)
+covers [delivery examples](https://sinchole.readthedocs.io/en/latest/practice/yippy.html),
+[grid design](https://sinchole.readthedocs.io/en/latest/practice/delivery-recipe.html)
+and the [numerical contract](https://sinchole.readthedocs.io/en/latest/reference/numerical-contract.html).
 
 Two commands help a designer meet the contract.
 
@@ -83,7 +99,7 @@ than `sinc-delivery.json` are free, and the names above are the convention.
 
 ## Manifest keys
 
-The manifest is one JSON object. "Required" means the parser raises or yippy.sinc refuses
+The manifest is one JSON object. "Required" means the parser raises or sinchole refuses
 admission without it. Keys marked "carried" are stored in the receipt and hashed with
 the manifest, but nothing reads their value.
 
@@ -531,7 +547,7 @@ parses exactly this block.
 ## Checking a delivery
 
 `yippy-sinc validate <dir> [--product ID]` runs every integrity check above, then
-the `yippy.sinc` admission step with JAX binary64 on, and prints a pass or fail
+the `sinchole` admission step with JAX binary64 on, and prints a pass or fail
 summary. The command exits with 0 on a pass. To obtain the same report from
 `yippy.delivery.tools.validate`, enable JAX 64-bit mode before calling it.
 
@@ -557,8 +573,10 @@ yippy-sinc validate path/to/delivery --product mono-000 --level 1e-5 --json
 ```
 
 ```python notest
+import jax
 from yippy.delivery.tools import validate
 
+jax.config.update("jax_enable_x64", True)
 report = validate("path/to/delivery")
 print(report.summary())
 assert report.passed
@@ -569,7 +587,7 @@ physical accuracy, the correctness of the optical state, or an error bound betwe
 checks.
 
 The manifest kernel describes the raw sample admission convention. At load time,
-`yippy.sinc` selects its default prefiltered reader when the sampling ratio is at
+`sinchole` selects its default prefiltered reader when the sampling ratio is at
 most 0.64, otherwise its raw reader (limit 0.76). `SincOptions(taps=5..10)`
 requests a prefilter tap count explicitly. Both readers report an unknown
 image-error bound; sampled tone-error design figures are not certified bounds.

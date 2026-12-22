@@ -1,16 +1,6 @@
 """Sphinx configuration file."""
 
-import os
-from pathlib import Path
-
 import yippy
-
-# Executed sinc pages import the toy coronagraph helper that lives under docs/sinc;
-# notebook kernels inherit the environment of the build process.
-_SINC_DOCS = str(Path(__file__).resolve().parent / "sinc")
-os.environ["PYTHONPATH"] = os.pathsep.join(
-    p for p in (_SINC_DOCS, os.environ.get("PYTHONPATH", "")) if p
-)
 
 project = "yippy"
 copyright = "2024, Corey Spohn"
@@ -43,7 +33,7 @@ intersphinx_mapping = {
 }
 
 templates_path = ["_templates"]
-exclude_patterns = ["_build", ".build", "Thumbs.db", ".DS_Store", "sinc/scripts"]
+exclude_patterns = ["_build", ".build", "Thumbs.db", ".DS_Store"]
 
 language = "en"
 
@@ -54,7 +44,6 @@ napoleon_use_ivar = True
 
 myst_enable_extensions = ["amsmath", "dollarmath", "colon_fence", "deflist"]
 myst_fence_as_directive = ["mermaid"]
-# The sinc pages carry generated values, so notebooks without outputs execute.
 nb_output_stderr = "remove"
 nb_merge_streams = True
 
@@ -62,7 +51,6 @@ nb_merge_streams = True
 
 html_theme = "sphinx_book_theme"
 html_static_path = ["_static"]
-html_css_files = ["sinc-outputs.css"]
 master_doc = "index"
 html_favicon = "_static/favicon.ico"
 html_title = "Yield Input Package Python Wrapper"

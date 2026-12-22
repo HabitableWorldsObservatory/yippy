@@ -1,8 +1,8 @@
 # Moving from 4.0 to 5.0
 
-yippy 5.0 has three breaking changes: `Coronagraph.primary` is renamed
-`Coronagraph.pupil`, the sinc admission declarations are static host tables, and a
-declaration a delivery does not make stamps `absent` rather than `unknown`.
+In yippy 5.0, `Coronagraph.pupil` replaces `Coronagraph.primary`.
+The sinc engine moves to sinchole and stores its admission declarations
+in static host tables. A missing delivery declaration now stamps `absent`.
 
 ## `Coronagraph.primary` is `Coronagraph.pupil`
 
@@ -28,7 +28,7 @@ What to change:
   now builds an `optixstuff.Observatory(Telescope(pupil), (Instrument(name, ...),))`
   and reads hardware through `observatory.select(name)`. See the optixstuff
   migration guide.
-- yippy 5 requires `optixstuff>=8.0.0` and `hwoutils>=4.0.0`.
+- yippy 5 requires `optixstuff>=8.0.0`, `hwoutils>=4.0.0`, and `sinchole>=0.3.0`.
 
 The same release adds, without breaking anything, a `pupil_id` that a delivery can
 declare with a `PUPIL_ID` card, a manifest `pupil_id` key or the `pupil_id` keyword.
@@ -62,7 +62,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from yippy.sinc.grid import Normalization
+from sinchole.grid import Normalization
 
 normalization = Normalization(
     reference="example",
@@ -95,14 +95,15 @@ versus a declared fact, where it used to report that label as unverified. A
 product stored before this change carries `unknown` for these facts and is
 unverified against a new one; prepare the coronagraph again to refresh it.
 
-## Two unused sinc helpers are removed
+## Sinc interpolation moves to sinchole
 
-`yippy.sinc.evidence.LedgerEvidence` is removed. It named the evidence codes of the
-`Ledger.evidence` array, which holds zero (unknown) for every term of the current
-error model, so no code read the names. Compare the array with `0` instead.
+Import grid, domain, profile, memory and reader types from `sinchole`.
+The engine submodules, including `sinchole.viz`, live there too. The old
+nested package has been removed. Keep using `yippy.SincOptions`,
+`open_yip`, and the `yippy-sinc` command for coronagraph deliveries.
 
-`yippy.sinc.kernel.bump_stencil` is removed. It returned the node indices and bump
-weights of one query, and the readers form them inline. For the node indices call
-`PrefilteredKernelProfile.stencil_start(query, origin, spacing)`, and for the weights
-evaluate `yippy.sinc.kernel.bump(phase - taps, profile.taps, beta)` and divide by the
-design scale. Calling either removed name raises `AttributeError` or `ImportError`.
+For a ledger of unknown errors compare `Ledger.evidence` with zero.
+Use `reader.stencil(query)` for the signed indices and weights of one read.
+JAX queries now use all the supplied coordinate bits at a boundary. A
+float64 point just outside the domain can therefore be refused where
+rounding it to float32 used to admit it.

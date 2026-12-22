@@ -127,8 +127,7 @@ markers = [
     "medium: tests with a 30-second default time budget",
     "slow: tests with a 300-second default time budget, run nightly",
 ]
-# The sinc docs scripts write committed evidence by hand; they are not doc examples.
-addopts = "-p hwoutils.testing.precision -m 'not network' --ignore=docs/sinc/scripts"
+addopts = "-p hwoutils.testing.precision -m 'not network'"
 default_precision = "float64"
 precision_guard_enforce = true
 

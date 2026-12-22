@@ -34,7 +34,8 @@ examples/06_Noise_Floor_Conventions.ipynb
 ```{toctree}
 :maxdepth: 2
 :caption: Sinc reads
-sinc/index.md
+sinc-delivery.md
+Interpolation guide <https://sinchole.readthedocs.io/en/latest/>
 ```
 
 ```{toctree}
@@ -46,7 +47,6 @@ contrast_floor.md
 azimuthal_averaging.md
 circle_reader_accuracy.md
 benchmarking.md
-sinc-delivery.md
 migration.md
 ```
 
