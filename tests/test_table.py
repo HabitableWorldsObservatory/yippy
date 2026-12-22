@@ -1,5 +1,6 @@
 """A delivered table as an optic: units, marks, and which image serves which light."""
 
+import inspect
 from dataclasses import replace
 
 import closed_form as cf
@@ -182,7 +183,10 @@ def test_star_without_a_delivered_image(optic):
     points = [optic.columns(LOD * (at + p), None, NODE, grid).data for p in ring.T]
     middle = optic.columns(LOD * at, None, NODE, grid).data
     expected = middle / 4 + sum(points) / 8
-    np.testing.assert_allclose(star.data, expected, rtol=0, atol=ulps(16, middle.max()))
+    # The seven positions differ in their last bit, which the slope of an image scales.
+    np.testing.assert_allclose(
+        star.data, expected, rtol=0, atol=ulps(128, middle.max())
+    )
     assert not np.any(star.status)
 
 
@@ -285,6 +289,27 @@ def test_cells(optic, radial):
     assert not np.all(is_unknown(fast.status))
     peak = float(slow.data.max())
     np.testing.assert_allclose(fast.data, slow.data, rtol=0, atol=3e-6 * peak)
+
+
+@pytest.mark.skipif(
+    "cells" not in inspect.signature(AbstractOptics.apply).parameters,
+    reason="the parent of this optixstuff sums over the optic's own cells alone",
+)
+def test_light_in_other_cells(optic):
+    """Fails if light in cells of the caller is rendered in the optic's own cells."""
+    grid = PixelGrid.regular((6, 9), LOD / 2, "arcsec")
+    cells = PixelGrid.regular((1, 2), 0.7 * LOD, "arcsec", center=(-3.0, 0.0))
+    light = jnp.array([[[1.0, 3.0]]])
+    image = optic.apply(light, NODE, grid, cells=cells)
+    single = [optic.columns([x * LOD, 0.0], None, NODE, grid).data for x in (2.1, 2.8)]
+    expected = single[0] + 3 * single[1]
+    np.testing.assert_allclose(
+        image.data, expected, rtol=0, atol=ulps(128, expected.max())
+    )
+    own = optic.cells(grid)
+    light = jnp.ones((1, *own.shape))
+    same = optic.apply(light, NODE, grid, cells=own)
+    np.testing.assert_array_equal(same.data, optic.apply(light, NODE, grid).data)
 
 
 def test_refuse_a_long_sum(syn_coro_1d):

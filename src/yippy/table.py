@@ -25,11 +25,12 @@ from optixstuff.light import (
 )
 from optixstuff.optics import AbstractOptics, Support
 from optixstuff.spectral import Band, within_band
-from scipy.interpolate import CubicSpline, RectBivariateSpline
+from scipy.interpolate import CubicSpline
 
 from ._jax_funcs import _safe_hypot
 from ._offax import LayoutKind
 from ._offjax import OffJAX
+from ._sky_trans import average_over_angle
 from .coronagraph import Coronagraph
 from .sampling import STELLAR_RECONSTRUCTION, fraction_image
 from .scene import BlendSceneOperator
@@ -105,23 +106,6 @@ def _average_points(table, nm, points, weights):
     return replace(images, data=data, leading_axes=()), jnp.all(placed)
 
 
-def _average_angle(data, grid):
-    """Average a map over angle about the axis, through its cubic spline.
-
-    Means over rings of whole pixels are off by 2 percent where a mask cuts in.
-    """
-    x, y = (np.asarray(axis) for axis in grid.regular_axes())
-    spline = RectBivariateSpline(y, x, data)
-    corners = np.hypot(*np.meshgrid(x[[0, -1]], y[[0, -1]]))
-    radius = np.arange(0, corners.max() + grid.step, grid.step / 2)[:, None]
-    turn = two_pi * np.arange(64) / 64
-    u, v = radius * np.cos(turn), radius * np.sin(turn)
-    inside = (u >= x[0]) & (u <= x[-1]) & (v >= y[0]) & (v <= y[-1])
-    count = np.sum(inside, axis=1)
-    mean = np.sum(np.where(inside, spline.ev(v, u), 0), axis=1) / np.maximum(count, 1)
-    return CubicSpline(radius[count > 0, 0], mean[count > 0])(grid.radius())
-
-
 class TableOptics(AbstractOptics):
     """A table of images as an optic: a yield input package behind the shared contract.
 
@@ -147,7 +131,7 @@ class TableOptics(AbstractOptics):
     only. One of diameter d at a distance p from the axis is read as the centered star
     of diameter ``sqrt(d^2 + 8 p^2)``, which has the same mean square distance. For a
     sixth-order coronagraph with a closed form its mean leak is 0.6 to 2.1 times the
-    truth for p up to 0.17 lambda/D, and in two public packages it is 1.5 to 3.3 times
+    truth for p up to 0.35 lambda/D, and in two public packages it is 1.5 to 3.3 times
     that of the images at the first offsets. The leak of a displaced star is lopsided,
     and that is lost. Beyond the largest delivered diameter a star is the average of
     seven points, and only when all of them lie beyond the first offset of the table,
@@ -320,7 +304,9 @@ class TableOptics(AbstractOptics):
         sky, backend = self.table.sky_trans, self.table._offaxis_backend
         data = np.asarray(sky.data)
         if backend.type == LayoutKind.RADIAL:
-            data = _average_angle(data, sky.grid)
+            distance = np.asarray(sky.grid.radius())
+            radius = np.arange(0, distance.max(), sky.grid.step / 2)
+            data = CubicSpline(radius, average_over_angle(sky, radius))(distance)
         elif backend.type == LayoutKind.QUARTER and sky.grid.is_geometric:
             data = (data + data[:, ::-1] + data[::-1] + data[::-1, ::-1]) / 4
         data = as_float_leaf(data)
@@ -459,19 +445,22 @@ class TableOptics(AbstractOptics):
         grid: PixelGrid,
         wavefront: Wavefront | None = None,
         pose: Pose | None = None,
+        cells: PixelGrid | None = None,
     ) -> Image:
         """Return the image of a map of light, summed over the wavelengths.
 
-        One image for all nodes is rendered at once, with the light of the nodes added
-        first. It keeps the small negative ringing that ``columns`` clips at zero.
-        Otherwise single cells are added up, at about 0.08 s for each cell and node.
+        In the optic's own cells, one image for all nodes is rendered at once, with the
+        light of the nodes added first. It keeps the small negative ringing that
+        ``columns`` clips at zero. Light in any other cells, or an image that is scaled
+        at each node, is added up cell by cell, at about 0.08 s for each cell and node.
 
         Args:
-            light: Light in each cell, shape (Q, *cells(grid).shape).
+            light: Light in each cell, shape (Q, *cells.shape).
             nodes_nm: Wavelengths in nm, shape (Q,).
             grid: Points on which to sample the image, in arcsec.
             wavefront: Refused.
             pose: Displacement of the detector, or None.
+            cells: Cells of the light in arcsec, or None for ``cells(grid)``.
 
         Returns:
             A density per square arcsec without named axes.
@@ -481,11 +470,13 @@ class TableOptics(AbstractOptics):
         """
         nodes = self._check_nodes(nodes_nm, grid, wavefront)
         light = as_float_leaf(light)
-        if light.shape != (nodes.size, *self._cells.shape):
+        own = self.cells(grid)
+        given = () if cells is None or cells == own else (cells,)
+        if light.shape != (nodes.size, *(given or (own,))[0].shape):
             raise ValueError("expected one light value per node and cell")
-        if self._operator is None:
+        if given or self._operator is None:
             self._check_reads(light.size if self._placed_nm is None else light[0].size)
-            return super().apply(light, nodes, grid, wavefront, pose)
+            return super().apply(light, nodes, grid, wavefront, pose, *given)
         native, _ = self._operator.render(jnp.sum(light, axis=0), self._cells)
         table = self.table
         native = fraction_image(native, table.grid, (), Measure.density("grid"))
