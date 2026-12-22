@@ -26,6 +26,7 @@ from optixstuff.light import (
 from optixstuff.optics import AbstractOptics, Support
 from optixstuff.spectral import Band, within_band
 
+from ._blend import EDGE_LOD
 from ._jax_funcs import _safe_hypot
 from ._offjax import OffJAX
 from ._sky_trans import average_sky
@@ -36,6 +37,8 @@ from .scene import BlendSceneOperator
 _MAX_READS = 4096
 """Most images of single cells that ``apply`` adds up: about 5 minutes on one core."""
 
+_ROUND = 1e-6  # tol: algorithm, relative rounding of a distance in single precision
+
 _TURN = two_pi * np.arange(6) / 6
 _DISK = np.sqrt(2 / 3) / 2 * np.stack([np.cos(_TURN), np.sin(_TURN)], axis=1)
 _DISK = np.concatenate([np.zeros((1, 2)), _DISK])
@@ -44,112 +47,72 @@ _DISK_WEIGHTS = np.array([2, 1, 1, 1, 1, 1, 1]) / 8
 """... with these weights."""
 
 
-class _Gaps(eqx.Module):
-    """The cells without a place, as the nearest ones along each row of cells.
+class _Cells(eqx.Module):
+    """The optic's own cells, rendered at once.
 
     Attributes:
-        x: Position of each column of cells, shape (nx,).
-        y: Position of each row that has such a cell, shape (rows,).
-        before: Position of the last such cell among the first k columns, shape
-            (rows, nx + 1), or minus infinity.
-        after: Position of the first such cell from column k on, or infinity.
+        operator: Reads of all cells, gathered by stored image.
+        window: The part of the native grid that the images of all cells cover, as
+            (left, right, low, high) in lambda/D.
+        ends: The same for each cell whose image ends near it, shape (K, 4). A cell
+            without a place covers nothing.
+        at: Positions of these cells in arcsec, shape (K, 2).
     """
 
-    x: Array
-    y: Array
-    before: Array
-    after: Array
-
-    def __init__(self, cells: PixelGrid, placed):
-        """Find the neighbors on the host.
-
-        Args:
-            cells: Grid of the cells, in arcsec.
-            placed: Boolean of ``cells.shape``, True for a cell with a place.
-        """
-        x, y = (np.asarray(axis) for axis in cells.coordinates())
-        rows = ~np.all(placed, axis=1)
-        x, y, gap = x[0], y[rows, 0], ~placed[rows]
-        end = np.full((len(gap), 1), np.inf)
-        before = np.maximum.accumulate(np.where(gap, x, -np.inf), axis=1)
-        after = np.minimum.accumulate(np.where(gap, x, np.inf)[:, ::-1], axis=1)
-        self.x, self.y = as_float_leaf(x), as_float_leaf(y)
-        self.before = as_float_leaf(np.hstack([-end, before]))
-        self.after = as_float_leaf(np.hstack([after[:, ::-1], end]))
-
-    def distance(self, x, y, shift) -> Array:
-        """Return the distance from points to the nearest cell, moved by a shift."""
-        column = jnp.searchsorted(self.x + shift[0], x)
-
-        def add_row(nearest, row):
-            at, before, after = row
-            for edge in (before[column], after[column]):
-                gap = jnp.hypot(x - (edge + shift[0]), y - (at + shift[1]))
-                nearest = jnp.minimum(nearest, gap)
-            return nearest, None
-
-        far = jnp.full(x.shape, jnp.inf)
-        return jax.lax.scan(add_row, far, (self.y, self.before, self.after))[0]
-
-
-def _average_points(table, nm, points, weights):
-    """Average native images of points, and say whether all of them have a place."""
-
-    def read(point):
-        source = table.source_psfs(nm, *point)
-        return source.image, source.valid[0]
-
-    images, placed = jax.lax.map(read, points)
-    data = jnp.tensordot(weights, images.data[:, 0], axes=1)
-    return replace(images, data=data, leading_axes=()), jnp.all(placed)
+    operator: BlendSceneOperator
+    window: Array
+    ends: Array
+    at: Array
 
 
 class TableOptics(AbstractOptics):
     """A table of images as an optic: a yield input package behind the shared contract.
 
-    ``TableOptics(open_yip(path).prepare())`` is all it takes. Each kind of light has
-    its own delivered images, and they are used for it: ``offax_psf`` for a point,
-    ``stellar_intens`` for a star near the axis, ``sky_trans`` for an even sky.
+    ``TableOptics(open_yip(path).prepare())`` is all it takes. Each kind of light is
+    read from its own delivered images: ``offax_psf`` for a point, ``stellar_intens``
+    for a star near the axis, ``sky_trans`` for an even sky. The README of yippy says
+    what each reading is worth in numbers.
 
     **Wavelength.** A package holds one image in lambda/D. A band average
     (MINLAM below MAXLAM) is placed once, at its own LAMBDA or, with ``band``, at the
-    center of another band that is relatively not much wider. It then is the same
-    image at every node: a planet whose flux changes by a factor of two over a 20
-    percent band is counted wrong by 1 percent at 3.2 lambda/D and 3 percent at 1.75,
-    and a spectrograph sees a false slope. The true light in the core at the blue and
-    red edges is 1.09 and 0.90 of the average at 3.2 lambda/D, and 1.24 and 0.73 at
-    1.75. An image of one wavelength serves that wavelength, or, with ``band``, every
-    node of the band at the node's own lambda/D. That is right for a mask whose size
-    follows lambda/D. For a hard spot of fixed angular radius 2.5 lambda/D, 10 percent
-    from the central wavelength, the light in the core is then 2.1 (blue) and 0.38
-    (red) of the truth at 2.5 lambda/D, 1.16 and 0.69 at 3, right from 4 outward, and
-    the starlight 1.65 and 0.70.
+    center of another band that is relatively not much wider. An image of one
+    wavelength serves that wavelength, or, with ``band``, every node of the band at the
+    node's own lambda/D, which is right for a mask whose size follows lambda/D.
 
     **A star** is a source with a diameter, zero included. The table has centered stars
     only. One of diameter d at a distance p from the axis is read as the centered star
-    of diameter ``sqrt(d^2 + 8 p^2)``, which has the same mean square distance. For a
-    sixth-order coronagraph with a closed form its mean leak is 0.6 to 2.1 times the
-    truth for p up to 0.35 lambda/D, and in two public packages it is 1.5 to 3.3 times
-    that of the images at the first offsets. The leak of a displaced star is lopsided,
-    and that is lost. Beyond the largest delivered diameter a star is the average of
-    seven points, and only when all of them lie beyond the first offset of the table,
-    because the leak changes by orders of magnitude before it. Going from one to the
-    other is a jump of up to a factor of 2. Any other star makes the image unknown.
+    of diameter ``s = sqrt(d^2 + 8 p^2)``, which has the same mean square distance. The
+    mean of a leak that grows as the second power of the distance is then exact. It is
+    5/6 to 4/3 of the truth for the fourth power, 0.65 to 2 for the sixth and 0.48 to
+    3.2 for the eighth, the most for a star of diameter zero. The lopsided shape of the
+    leak is lost. Where s is beyond the largest delivered diameter, a star is the
+    average of seven points, and the mean leak jumps by up to those factors. Its disk
+    must then lie beyond the first offset of the table, because the leak changes by
+    orders of magnitude before it. Any other star, also one with s below the smallest
+    delivered diameter, makes the whole image unknown. A disk that reaches over the last
+    offset has no place.
 
     **An even sky** is the delivered sky transmission, which holds the light of the
-    whole sky. It is averaged over the symmetry of the table: over angle for a table
-    along one axis, over the four mirror images for a quadrant. The part of the map
-    that changes sign through the center scatters by 3 percent in the public packages,
-    in patches of one lambda/D, as an average over about 1000 random skies would. That
-    is an inference, and no header says how a map was made.
+    whole sky, averaged over the symmetry of the table: over angle for offsets along one
+    axis, over the four mirror images for a quadrant.
 
     **Positions.** A quadrant is mirrored. A table along one axis is mirrored and moved
     and not turned, so below 2 lambda/D use a quadrant table for the shape of an image
     off that axis. Turn the sky into the detector frame before calling. A pose moves
     the samples and not the source. A wavefront is refused.
 
+    **Marks.** An image that is moved to its source has an end, and beyond it the light
+    of that source is missing. These samples carry the words of ``mark_source``: light
+    left out, and unknown as well within the support. The sinc reader of a delivery does
+    not say where its images end. A point nearer to the axis than the first offset has
+    no place if no image on the axis was delivered.
+
     Samples are densities: SAMPKIND must be ``point``, and the detector integrates over
     its pixels. A rotated sampling basis is read with a cubic kernel.
+
+    **Cost.** Most of the building time is for scenes: for ``eac1_aavc_2d`` about 4 of 5
+    s, and 70 of 167 MiB. An optic that never sees one pays for it too. A module cannot
+    keep what its first ``apply`` builds, and a compiled one sees the images traced.
 
     Attributes:
         table: The prepared package.
@@ -163,99 +126,47 @@ class TableOptics(AbstractOptics):
     support: Support
     _placed_nm: float | None = eqx.field(static=True)
     _shortest_nm: float = eqx.field(static=True)
-    _first_offset: float = eqx.field(static=True)
+    _first_offsets: tuple[float, float] = eqx.field(static=True)
     _sky: NativeImage
-    _cells: PixelGrid = eqx.field(static=True)
-    _operator: BlendSceneOperator | None
-    _gaps: _Gaps | None
+    _grid: PixelGrid = eqx.field(static=True)
+    _cells: _Cells | None
 
-    def __init__(
-        self,
-        table: Coronagraph,
-        *,
-        band: Band | None = None,
-        cells_arcsec: PixelGrid | None = None,
-    ):
+    def __init__(self, table: Coronagraph, *, band: Band | None = None):
         """Bind a prepared package, on the host.
 
         Args:
             table: The package, as ``open_yip(path).prepare()`` returns it.
-            band: The band to use it in, instead of its own wavelength or band. See
-                the class for what that assumes.
-            cells_arcsec: Cells for extended light. The default is the largest square
-                of native cells that the table can place. Cells that it cannot place
-                mark the image. Where the reads of all cells cannot be gathered (one
-                image scaled over a band, or a pitch that needs over 2 GB) ``apply``
-                adds up single cells, and more than 4096 are refused.
+            band: The band to use it in, instead of its own wavelength or band, or one
+                shifted wavelength as a band of width zero. See the class for what that
+                assumes.
         """
         require_float64("TableOptics", table)
-        frame, own = table.grid.frame, table.bandpass
-        reference = frame.reference_wavelength_nm
-        if band is not None and not band.width_nm:
-            raise ValueError("band must have a positive width")
+        own = table.bandpass
+        reference = table.grid.frame.reference_wavelength_nm
         self.table = table
         self.band = band or own or Band(reference, reference)
-        if own is None:
-            self._placed_nm = reference if band is None else None
-            self._shortest_nm = self.band.low_nm
-            self._check_samples(1.0)
-        else:
+        center, self._shortest_nm = self.band.center_nm, self.band.low_nm
+        self._placed_nm = None if self.band.width_nm else center
+        if own is not None:
             table.check_bands((self.band,))
             # LAMBDA need not be the center of the table's own band.
-            self._placed_nm = reference * self.band.center_nm / own.center_nm
-            self._shortest_nm = own.low_nm * self.band.center_nm / own.center_nm
-            self._check_samples(reference / own.low_nm)
-        nodes = np.asarray(table.package.offsets_xy_lod, dtype=float)
-        radii = np.hypot(*nodes.T)
-        self._first_offset = float(np.min(radii[radii > 0]))
-        self.support = self._estimate_support(nodes)
+            self._placed_nm = reference * center / own.center_nm
+            self._shortest_nm = own.low_nm * center / own.center_nm
+        self._check_samples(reference / own.low_nm if own else 1.0)
+        radii = np.hypot(*np.asarray(table.package.offsets_xy_lod, dtype=float).T)
+        # A star must stay clear of the axis even where an image is delivered on it.
+        clear = np.min(radii), np.min(radii[radii > 0])
+        self._first_offsets = tuple(float(r) * (1 - _ROUND) for r in clear)
+        self.support = self._estimate_support()
         self._sky = average_sky(table.sky_trans, table._offaxis_backend.type)
-
-        placed_nm = self._placed_nm or self.band.low_nm
         native = self._place_cells()
-        self._cells = native.to_arcsec(placed_nm)
-        if cells_arcsec is not None:
-            self._cells = cells_arcsec
-            native = replace(cells_arcsec, orientation=None).to_lod(placed_nm, frame)
-        self._operator, self._gaps = self._prepare_cells(native)
-        if self._operator is None and cells_arcsec is not None:
-            self._check_reads(np.prod(cells_arcsec.shape))
-
-    def _prepare_cells(self, native):
-        """Gather the reads of all cells, if one image serves every wavelength.
-
-        Args:
-            native: The cells in lambda/D.
-
-        Returns:
-            The operator, or None, and the cells that it leaves out, or None.
-        """
-        backend = self.table._offaxis_backend
-        if self._placed_nm is None or not isinstance(backend, OffJAX):
-            return None, None
-        plan = BlendSceneOperator._build_plan(backend, native)
-        size = BlendSceneOperator._size_from_plan(plan, backend)
-        if size["total"] > DEFAULT_MAX_BYTES:
-            return None, None
-        operator = BlendSceneOperator.from_backend(backend, native, _plan=plan)
-        if np.all(plan.admitted):
-            return operator, None
-        return operator, _Gaps(self._cells, plan.admitted)
-
-    @staticmethod
-    def _check_reads(count):
-        """Refuse to add up more images of single cells than a stated number."""
-        if count > _MAX_READS:
-            raise ValueError(
-                f"apply would add up {count} images of single cells, more than "
-                f"{_MAX_READS}: give fewer cells_arcsec"
-            )
+        self._grid = native.to_arcsec(self._placed_nm or self.band.low_nm)
+        self._cells = self._gather_cells(native)
 
     def _check_samples(self, ratio):
         """Refuse a table that cannot be read as densities.
 
-        Args:
-            ratio: The reference wavelength over the shortest one in an image.
+        ``ratio`` is the reference wavelength over the shortest one in an image.
         """
         table = self.table
         headers = table.package.header
@@ -271,9 +182,10 @@ class TableOptics(AbstractOptics):
             if not can_reconstruct(np.hypot(*np.asarray(grid.basis)) * ratio):
                 raise ValueError("table pitch undersamples the pupil cutoff")
 
-    def _estimate_support(self, nodes) -> Support:
+    def _estimate_support(self) -> Support:
         """Measure the light far from the outermost sources of the table."""
         backend, package = self.table._offaxis_backend, self.table.package
+        nodes = np.asarray(package.offsets_xy_lod, dtype=float)
         outer = np.ones(len(nodes), bool)
         if isinstance(backend, OffJAX):
             # A node on the edge of the domain leaves it when it moves outward.
@@ -298,10 +210,18 @@ class TableOptics(AbstractOptics):
         )
 
     def _place_cells(self) -> PixelGrid:
-        """Return the largest square of native cells that the table can place."""
+        """Return the largest square of native cells that the table can place.
+
+        The images that a cell is read from must hold the source and its core.
+        """
         backend, grid = self.table._offaxis_backend, self.table.scene_grid
         if not isinstance(backend, OffJAX):
             return grid
+        nodes = np.asarray(backend.flat_offsets)
+        radii = np.hypot(*nodes.T)
+        end = np.min(np.abs(self.table.grid.extent())) - EDGE_LOD
+        cut = radii[np.max(np.abs(nodes), axis=1) > end]
+        reach = np.max(radii[radii < np.min(cut, initial=np.inf)], initial=0)
         side = min(grid.shape)
         for size in range(side, 0, -2):
             ny, nx = grid.shape
@@ -313,33 +233,48 @@ class TableOptics(AbstractOptics):
             )
             # The domain is convex: it holds a square when it holds the corners.
             x, y = (np.asarray(axis)[[0, -1]] for axis in square.regular_axes())
-            if np.all(backend.in_source_domain(x, y[:, None])):
+            if np.max(np.hypot(x, y[:, None])) <= reach and np.all(
+                backend.in_source_domain(x, y[:, None])
+            ):
                 return square
         raise ValueError("the table has no place for a cell at the axis")
 
+    def _gather_cells(self, native) -> _Cells | None:
+        """Gather the reads of all cells, if one image serves every wavelength."""
+        backend = self.table._offaxis_backend
+        if self._placed_nm is None or not isinstance(backend, OffJAX):
+            return None
+        x, y = (np.asarray(axis) for axis in native.coordinates())
+        placed = np.hypot(x, y) >= self._first_offsets[0]
+        plan = BlendSceneOperator._build_plan(backend, native, placed)
+        size = BlendSceneOperator._size_from_plan(plan, backend)
+        if size["total"] > DEFAULT_MAX_BYTES:
+            return None
+        at = np.stack([x.ravel(), y.ravel()], axis=1)
+        ends = np.array(jax.jit(jax.vmap(lambda x, y: backend.window(x, y)))(*at.T))
+        ends[~placed.ravel()] = np.inf, -np.inf, np.inf, -np.inf
+        left, right, low, high = ends.T
+        room = np.min([at.T - [left, low], [right, high] - at.T], axis=(0, 1))
+        radius = float(self.support.radius_arcsec) * (1 + _ROUND)
+        near = room * native.frame.lod_to_arcsec(self._placed_nm) <= radius
+        cells = np.stack([np.ravel(axis) for axis in self._grid.coordinates()], axis=1)
+        return _Cells(
+            BlendSceneOperator.from_backend(backend, native, mask=placed, _plan=plan),
+            as_float_leaf([left.max(), right.min(), low.max(), high.min()]),
+            as_float_leaf(ends[near]),
+            as_float_leaf(cells[near]),
+        )
+
     def cells(self, grid: PixelGrid) -> PixelGrid:
-        """Return the cells for extended light, the same for every grid.
+        """Return the cells for extended light, on the axes of ``grid``.
 
-        Args:
-            grid: Points on which the image will be sampled, in arcsec.
-
-        Returns:
-            The cells, on the axes of ``grid``.
+        They are the largest square of native cells that the table can place, the same
+        for every grid. Light beyond them is not in an image, and nothing marks it.
         """
-        if grid.unit != "arcsec":
-            raise ValueError("expected an arcsec grid")
-        return replace(self._cells, orientation=grid.orientation)
+        return replace(self._grid, orientation=grid.orientation)
 
     def coarse(self, rule: BandRule, n: int) -> BandRule:
-        """Return a rule with fewer nodes, among those of ``rule`` for one wavelength.
-
-        Args:
-            rule: The full rule of the band.
-            n: Number of nodes.
-
-        Returns:
-            The coarse rule.
-        """
+        """Return a rule with fewer nodes, a subset of ``rule`` for one wavelength."""
         return rule.coarse(n) if self.band.width_nm else rule.subset(n)
 
     def columns(
@@ -351,23 +286,12 @@ class TableOptics(AbstractOptics):
         wavefront: Wavefront | None = None,
         pose: Pose | None = None,
     ) -> Image:
-        """Return the image of one source of unit light.
+        """Return the image of one source of unit light, as the contract says.
 
-        A point (diameter None) is read from the point images, whatever its position.
-        A star of diameter zero is a star: near the axis it is read from the images of
-        stars. See the class for how.
-
-        Args:
-            offset_arcsec: Position (x, y) of the source, shape (2,).
-            diameter_arcsec: Diameter of a uniform disk, or None for a point.
-            nodes_nm: Wavelengths in nm, shape (Q,), all inside ``band``.
-            grid: Points on which to sample the image, in arcsec.
-            wavefront: Refused.
-            pose: Displacement of the detector, or None.
-
-        Returns:
-            A density per square arcsec, with the axis ``"node"`` for one image that is
-            scaled over a band and without it otherwise.
+        A point (diameter None) is read from the point images, whatever its position. A
+        star of diameter zero is a star: near the axis it is read from the images of
+        stars. See the class for how. The image has the axis ``"node"`` if it is scaled
+        over a band.
         """
         nodes = self._check_nodes(nodes_nm, grid, wavefront)
         offset = as_float_leaf(offset_arcsec)
@@ -390,34 +314,41 @@ class TableOptics(AbstractOptics):
         def read(nm):
             scale = table.grid.frame.lod_to_arcsec(nm)
             at = jnp.where(finite, offset, 0.0) / scale
+            distance = _safe_hypot(*at)
+            missing = self.mark_source(False, offset, diameter, grid, pose)
 
             def read_points(points, weights):
-                native, placed = _average_points(table, nm, points, weights)
-                return *self._sample(native, nm, grid, pose), placed
+                native, placed, window = self._average_points(nm, points, weights)
+                data, status = self._sample(native, nm, grid, pose)
+                cut = self._is_cut(window, scale, grid, pose)
+                return data, status | jnp.where(cut, missing, 0), placed
 
             if diameter is None:
                 data, status, placed = read_points(at[None], np.ones(1))
-                known = True
+                placed = placed & (distance >= self._first_offsets[0])
             else:
                 size = diameter / scale
-                spread = _safe_hypot(size, np.sqrt(8) * _safe_hypot(*at))
+                spread = _safe_hypot(size, np.sqrt(8) * distance)
                 centered = within(spread, delivered[0], delivered[-1])
-                points = at + size * _DISK
-                known = centered | jnp.all(jnp.hypot(*points.T) >= self._first_offset)
+                clear = distance - size / 2 >= self._first_offsets[1]
 
                 def read_star():
                     nearest = jnp.clip(spread, delivered[0], delivered[-1])
                     native = table.stellar_map(nm, nearest)
                     return *self._sample(native, nm, grid, pose), jnp.asarray(True)
 
-                data, status, placed = jax.lax.cond(
-                    centered, read_star, lambda: read_points(points, _DISK_WEIGHTS)
-                )
-            missing = self.mark_source(False, offset, diameter, grid, pose)
-            missing = jnp.where(
-                known | ~placed, missing, SOURCE_LEFT_OUT | SOURCE_UNKNOWN
-            )
-            good = placed & finite & known
+                def read_disk():
+                    data, status, placed = read_points(at + size * _DISK, _DISK_WEIGHTS)
+                    backend = table._offaxis_backend
+                    if isinstance(backend, OffJAX):
+                        placed = placed & backend.in_source_domain(*at, size / 2)
+                    return data, status, placed
+
+                data, status, placed = jax.lax.cond(centered, read_star, read_disk)
+                unknown = SOURCE_LEFT_OUT | SOURCE_UNKNOWN
+                missing = jnp.where(clear, missing, unknown)
+                placed = placed & (centered | clear)
+            good = placed & finite
             data = jnp.where(good, data / scale**2, 0.0)
             return data, jnp.where(good, status, missing)
 
@@ -437,21 +368,8 @@ class TableOptics(AbstractOptics):
         In the optic's own cells, one image for all nodes is rendered at once, with the
         light of the nodes added first. It keeps the small negative ringing that
         ``columns`` clips at zero. Light in any other cells, or an image that is scaled
-        at each node, is added up cell by cell, at about 0.08 s for each cell and node.
-
-        Args:
-            light: Light in each cell, shape (Q, *cells.shape).
-            nodes_nm: Wavelengths in nm, shape (Q,).
-            grid: Points on which to sample the image, in arcsec.
-            wavefront: Refused.
-            pose: Displacement of the detector, or None.
-            cells: Cells of the light in arcsec, or None for ``cells(grid)``.
-
-        Returns:
-            A density per square arcsec without named axes.
-
-        Raises:
-            ValueError: If more than 4096 images of single cells would be added up.
+        at each node, is added up cell by cell, at about 0.08 s for each cell and node,
+        and more than 4096 of them are refused.
         """
         nodes = self._check_nodes(nodes_nm, grid, wavefront)
         light = as_float_leaf(light)
@@ -459,17 +377,32 @@ class TableOptics(AbstractOptics):
         given = () if cells is None or cells == own else (cells,)
         if light.shape != (nodes.size, *(given or (own,))[0].shape):
             raise ValueError("expected one light value per node and cell")
-        if given or self._operator is None:
-            self._check_reads(light.size if self._placed_nm is None else light[0].size)
+        if given or self._cells is None:
+            count = light.size if self._placed_nm is None else light[0].size
+            if count > _MAX_READS:
+                raise ValueError(
+                    f"apply would add up {count} images of single cells, more than "
+                    f"{_MAX_READS}: give fewer cells"
+                )
             return super().apply(light, nodes, grid, wavefront, pose, *given)
-        native, _ = self._operator.render(jnp.sum(light, axis=0), self._cells)
-        table = self.table
+        scene, table = self._cells, self.table
+        native, _ = scene.operator.render(jnp.sum(light, axis=0), self._grid)
         native = fraction_image(native, table.grid, (), Measure.density("grid"))
 
         def read(nm):
             data, status = self._sample(native, nm, grid, pose)
             scale = table.grid.frame.lod_to_arcsec(nm)
-            return data / scale**2, status | self._mark_gaps(grid, pose)
+
+            def add_marks(words, cell):
+                ends, at = cell
+                cut = self._is_cut(ends, scale, grid, pose)
+                mark = self.mark_source(False, at, None, grid, pose)
+                return words | jnp.where(cut, mark, 0), None
+
+            cut = self._is_cut(scene.window, scale, grid, pose)
+            status = status | jnp.where(cut, SOURCE_LEFT_OUT, 0)
+            status, _ = jax.lax.scan(add_marks, status, (scene.ends, scene.at))
+            return data / scale**2, status
 
         return self._collect(read, nodes, grid)
 
@@ -484,18 +417,8 @@ class TableOptics(AbstractOptics):
         """Return the image of a sky that is equally bright everywhere.
 
         It is the delivered sky transmission, averaged over the symmetry of the table,
-        times the light. It includes the sky beyond the cells, so it is not ``apply``
-        of the same light in every cell.
-
-        Args:
-            light: Light per steradian, shape (Q,).
-            nodes_nm: Wavelengths in nm, shape (Q,).
-            grid: Points on which to sample the image, in arcsec.
-            wavefront: Refused.
-            pose: Displacement of the detector, or None.
-
-        Returns:
-            A density per square arcsec without named axes.
+        times the light per steradian. It includes the sky beyond the cells, so it is
+        not ``apply`` of the same light in every cell.
         """
         nodes = self._check_nodes(nodes_nm, grid, wavefront)
         light = as_float_leaf(light)
@@ -533,6 +456,36 @@ class TableOptics(AbstractOptics):
         cutoff = 1 / self.table.grid.frame.lod_to_arcsec(self._shortest_nm)
         return Image(data, status, grid, axes, "density", cutoff)
 
+    def _average_points(self, nm, points, weights):
+        """Average native images of points.
+
+        Returns the average, whether all points have a place, and the window that all
+        their images cover.
+        """
+        table, backend = self.table, self.table._offaxis_backend
+
+        def read(point):
+            source = table.source_psfs(nm, *point)
+            window = jnp.array([-jnp.inf, jnp.inf, -jnp.inf, jnp.inf])
+            if isinstance(backend, OffJAX):
+                window = backend.window(*point)
+            return source.image, source.valid[0], window
+
+        images, placed, ends = jax.lax.map(read, points)
+        left, right, low, high = ends.T
+        window = jnp.stack([left.max(), right.min(), low.max(), high.min()])
+        data = jnp.tensordot(weights, images.data[:, 0], axes=1)
+        return replace(images, data=data, leading_axes=()), jnp.all(placed), window
+
+    @staticmethod
+    def _is_cut(window, scale, grid, pose):
+        """Whether samples lie outside a window that is given in lambda/D."""
+        x, y = grid.coordinates()
+        if pose is not None:
+            x, y = x - pose.shift_arcsec[0], y - pose.shift_arcsec[1]
+        left, right, low, high = window * scale
+        return (x < left) | (x > right) | (y < low) | (y > high)
+
     @staticmethod
     def _sample(image, nm, grid, pose):
         """Return a native image at the points of ``grid``, and the words there."""
@@ -559,16 +512,3 @@ class TableOptics(AbstractOptics):
             shift_xy_px=shift,
         )
         return read.data, jnp.where(inside, 0, PIXEL_UNKNOWN).astype(jnp.int32)
-
-    def _mark_gaps(self, grid, pose):
-        """Return the words that the cells without a place give each sample.
-
-        They are the words of all these cells together. The nearest one decides,
-        because each leaves light out everywhere and is unknown within the support.
-        """
-        if self._gaps is None:
-            return 0
-        x, y = grid.coordinates()
-        shift = np.zeros(2) if pose is None else pose.shift_arcsec
-        far = self._gaps.distance(x, y, shift) > self.support.radius_arcsec
-        return jnp.where(far, SOURCE_LEFT_OUT, SOURCE_LEFT_OUT | SOURCE_UNKNOWN)

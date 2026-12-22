@@ -12,8 +12,10 @@ from scipy.spatial import ConvexHull, QhullError
 
 from ._blend import OffsetBlend
 from ._jax_funcs import (
+    _whole_pixel_shift,
     blend_pad,
     clamp_to_radius,
+    read_plan,
     synthesize_psf,
 )
 from ._offax import LayoutKind, OffAx, prepare_offaxis
@@ -285,6 +287,44 @@ class OffJAX(OffAx, eqx.Module):
             *jax.tree.map(jax.lax.stop_gradient, traced),
             vmap_method="sequential",
         )
+
+    def window(self, x, y):
+        """Return the part of the grid that every image of one read covers.
+
+        An image that is moved to a source leaves an empty strip where its stamp ends.
+
+        Args:
+            x: Source x position in lambda/D.
+            y: Source y position in lambda/D.
+
+        Returns:
+            Ends (left, right, low, high) in lambda/D, shape (4,), two pixels inside the
+            moved stamps for the kernel that samples them. An end that no image leaves
+            is infinite.
+        """
+        dtype = self._coordinate_dtype(x, y)
+        x, y = jnp.asarray(x, dtype=dtype), jnp.asarray(y, dtype=dtype)
+        _, weights, *shifts = read_plan(
+            x,
+            y,
+            like(self.grid.step, x),
+            like(self.flat_offsets, x),
+            self.x_symmetric,
+            self.y_symmetric,
+            self.type,
+            self.blend,
+        )
+        ends = jnp.asarray(self.grid.extent(), dtype).reshape(2, 2)
+        mirrored = self.x_symmetric & (x < 0), self.y_symmetric & (y < 0)
+        window = []
+        for (low, high), flip, shift in zip(ends, mirrored, shifts, strict=True):
+            moved = jnp.where(weights > 0, _whole_pixel_shift(shift), 0)
+            moved = jnp.where(flip, -moved, moved)
+            up, down = jnp.max(moved), jnp.min(moved)
+            low = jnp.where(up > 0, low + (up + 2) * self.grid.step, -jnp.inf)
+            high = jnp.where(down < 0, high + (down - 2) * self.grid.step, jnp.inf)
+            window += [low, high]
+        return jnp.stack(window)
 
     def create_psf(self, x, y) -> Image:
         """Return one native source flux fraction image.
