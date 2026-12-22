@@ -228,6 +228,29 @@ scatter of 3 percent, as in the public packages, costs up to 1.5 percent of the
 light, and up to 10 where a mask differs between directions, because the map cannot
 be averaged over the circle.
 
+## A package as an optic
+
+`yippy.table.TableOptics(open_yip(path).prepare())` puts a package behind the contract
+`optixstuff.AbstractOptics` that detectors and cameras read. What its readings are
+worth, from coronagraphs with a closed form:
+
+- **A band average** is the same image at every node. A planet whose flux changes by a
+  factor of two over a 20 percent band is counted wrong by 1 percent at 3.2 lambda/D
+  and by 3 percent at 1.75, and a spectrograph sees a false slope. The true light in
+  the core at the blue and red edges is 1.09 and 0.90 of the average at 3.2 lambda/D,
+  and 1.24 and 0.73 at 1.75.
+- **One wavelength used over a band** is right for a mask whose size follows lambda/D.
+  For a hard spot of fixed angular radius, 2.5 lambda/D, and 10 percent from the
+  central wavelength, the light in the core is 2.1 (blue) and 0.38 (red) of the truth
+  at 2.5 lambda/D, 1.16 and 0.69 at 3, and right from 4 outward. The starlight is 1.65
+  and 0.70 of the truth.
+- **A star beside the axis** is read from the images of centered stars. In two public
+  packages its mean leak is 1.5 to 3.3 times that of the images at the first offsets.
+- **An even sky** is the delivered map. The part of it that changes sign through the
+  center scatters by 3 percent in the public packages, in patches of one lambda/D, as
+  an average over about 1000 random skies would. That is an inference, and no header
+  says how a map was made.
+
 ## Performance records
 
 `coro.curves(rule)` returns an `optixstuff.PerformanceCurves` containing
