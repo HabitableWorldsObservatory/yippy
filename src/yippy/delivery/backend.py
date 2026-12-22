@@ -12,13 +12,13 @@ from hwoutils.leaves import as_bulk_leaf, as_float_leaf, canonical, is_traced
 from hwoutils.precision import like
 from lod_unit import lod
 from optixstuff.grids import Measure, PixelGrid
+from sinchole.evidence import Reason
+from sinchole.geometry import array_namespace
+from sinchole.reader import require_read
 
 from .._jax_funcs import synthesize_psf_idw
 from ..interpolation import InterpolationRead, ReadLedger, blend_read
 from ..sampling import fraction_image
-from ..sinc.evidence import Reason
-from ..sinc.geometry import array_namespace
-from ..sinc.reader import require_read
 
 # Construction/query fallbacks allowed for declared complete full rectangles.
 _FALLBACK_MASK = int(
@@ -219,7 +219,7 @@ class DeliveryBackend(eqx.Module):
         prepared = None
         if self.reader is not None:
             self.reader.memory.check(self.reader.memory_estimate(1))
-            prepared = self.reader._prepare(query)
+            prepared = self.reader.prepare(query)
         return self._read_query(
             jnp.asarray(query, dtype=self.x_offsets.dtype), prepared
         )
@@ -237,7 +237,7 @@ class DeliveryBackend(eqx.Module):
                 target_id="incident_photon_per_pixel:" + self.product_identity,
                 profile_id=f"blend:conversion-{self.conversion}",
             )
-        result = self.reader._read_prepared(prepared, jnp.int32(0))
+        result = self.reader.read_prepared(prepared, jnp.int32(0))
         ledger = result.ledger
         factor = like(self.conversion, result.intensity)
         converted = InterpolationRead(
@@ -343,7 +343,7 @@ class DeliveryBackend(eqx.Module):
             shape = eqx.filter_eval_shape(self.create_psf_with_info, 0.0, 0.0)
             return jax.tree.map(lambda a: jnp.empty((0, *a.shape), a.dtype), shape)
         queries = xp.stack((x, y), axis=-1)
-        prepared = None if self.reader is None else self.reader._prepare(queries)
+        prepared = None if self.reader is None else self.reader.prepare(queries)
         return jax.lax.map(
             lambda pair: self._read_query(*pair),
             (jnp.asarray(queries, dtype=self.x_offsets.dtype), prepared),

@@ -3,8 +3,8 @@
 import json
 from dataclasses import asdict
 
-from yippy._version import __version__
-from yippy.sinc.evidence import (
+import sinchole
+from sinchole.evidence import (
     Admission,
     AdmissionRefused,
     MemoryLimit,
@@ -12,7 +12,9 @@ from yippy.sinc.evidence import (
     Receipt,
     reason_names,
 )
-from yippy.sinc.reader import ReadPolicy, make_reader
+from sinchole.reader import ReadPolicy, make_reader
+
+from yippy._version import __version__
 
 from ..interpolation import InterpolationInfo, SincOptions
 from .backend import _FALLBACK_MASK, DeliveryBackend
@@ -185,6 +187,7 @@ def cache_interpolation_identity(info, backend):
     }
     if isinstance(backend, DeliveryBackend) and backend.reader is not None:
         reader = backend.reader
+        identity["sinchole_version"] = sinchole.__version__
         identity["policy"] = (reader.policy.mode, float(reader.policy.max_abs_error))
         identity["domain"] = (
             reader.domain.kind,

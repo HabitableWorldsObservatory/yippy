@@ -12,6 +12,7 @@ dependencies = [
   "scipy>=1.15",
   "hwoutils[jax]>=4.0.0",
   "optixstuff>=8.0.0",
+  "sinchole>=0.3.0",
   "jaxtyping>=0.3.3",
   "lod_unit>=1.8.0",
   "jax>=0.12.1",

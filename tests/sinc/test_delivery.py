@@ -13,6 +13,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+import sinchole as sc
 from astropy.io import fits
 from footprint_truth import assert_stellar_read
 from hwoutils.memory import MemoryLimit
@@ -20,9 +21,9 @@ from hwoutils.numerics import eps, roundoff
 from lod_unit import lod
 from optixstuff.grids import Image, Measure, PixelGrid, resample
 from sinc_fixture import save_manifest, write_delivery
+from sinchole.evidence import Reason, Status
 from synthetic_yip import write_synthetic_yip
 
-import yippy.sinc as sc
 from yippy import SincOptions, open_yip
 from yippy._util import cache_identity_digest
 from yippy._yip import _YIPData
@@ -31,7 +32,6 @@ from yippy.delivery.routing import route_interpolation
 from yippy.export import export_exosims
 from yippy.performance import stellar_intensity_curves
 from yippy.scene import AbstractSceneOperator
-from yippy.sinc.evidence import Reason, Status
 
 
 @pytest.fixture(scope="module")
@@ -508,6 +508,10 @@ def test_cache_identity_and_selections(admitted, monkeypatch):
     original = host.interpolation_info
     base_cube = host._datacube_cache_path
     base_perf = host._perf_filename()
+    with monkeypatch.context() as patch:
+        patch.setattr(sc, "__version__", "changed")
+        assert host._datacube_cache_path != base_cube
+        assert host._perf_filename() != base_perf
     for key in (
         "manifest_sha256",
         "product_id",

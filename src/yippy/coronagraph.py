@@ -44,6 +44,9 @@ from optixstuff.performance import RING_RULE, PerformanceCurves, SampledProfile
 from optixstuff.pupil import SimplePupil
 from optixstuff.spectral import Band, same_wavelength
 from optixstuff.status import OUT_OF_CALIBRATION_DOMAIN
+from sinchole import SceneRenderer
+from sinchole.geometry import array_namespace
+from sinchole.reader import PrefilteredReader
 
 from ._jax_funcs import blend_pad
 from ._stellar_intens import bounded_stellar_pchip, stellar_knot_index
@@ -61,9 +64,6 @@ from .scene import (
     MaskedSceneOperator,
     _DenseSceneOperator,
 )
-from .sinc import SceneRenderer
-from .sinc.geometry import array_namespace
-from .sinc.reader import PrefilteredReader
 
 _WARNED_2D: set = set()
 # Flux magnitude in the scene's units below the normal binary32 range is dark.

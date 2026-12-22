@@ -11,6 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 from hwoutils.precision import float_dtype, host_build, like
 from scipy.fft import next_fast_len
+from sinchole.scene import AbstractSceneOperator
 
 from ._jax_funcs import (
     _FRACTION_TOL,
@@ -20,7 +21,6 @@ from ._jax_funcs import (
     separable_read_plan,
 )
 from .logger import logger
-from .sinc.scene import AbstractSceneOperator
 
 
 class _DenseSceneOperator(AbstractSceneOperator):

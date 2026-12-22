@@ -17,6 +17,7 @@ PYPROJECT = Path(__file__).resolve().parents[1] / "pyproject.toml"
 FLOORS = {
     "hwoutils": Version("4.0.0"),
     "optixstuff": Version("8.0.0"),
+    "sinchole": Version("0.3.0"),
 }
 
 

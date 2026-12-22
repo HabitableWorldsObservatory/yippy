@@ -19,8 +19,7 @@ from astropy.io import fits
 from hwoutils.constants import m2nm, rad2arcsec
 from lod_unit import lod
 from optixstuff.grids import Frame, Measure, PixelGrid
-
-from yippy.sinc.admission import (
+from sinchole.admission import (
     MIRROR_TOLERANCE,
     index_reasons,
     lattice_reasons,
@@ -30,12 +29,11 @@ from yippy.sinc.admission import (
     select_profile,
     spectral_reasons,
     valid_intensity,
-    validate_declarations,
 )
-from yippy.sinc.domain import Domain, restrict_domain, validate_check_positions
-from yippy.sinc.evidence import Admission, AdmissionRefused, Reason, Receipt
-from yippy.sinc.geometry import source_grid
-from yippy.sinc.grid import (
+from sinchole.domain import Domain, restrict_domain, validate_check_positions
+from sinchole.evidence import Admission, AdmissionRefused, Reason, Receipt
+from sinchole.geometry import source_grid
+from sinchole.grid import (
     CheckSet,
     MirrorCheckSet,
     Normalization,
@@ -44,8 +42,8 @@ from yippy.sinc.grid import (
     Reflection,
     admit_grid,
 )
-from yippy.sinc.kernel import KernelProfile, PrefilteredKernelProfile
-from yippy.sinc.reader import MemoryBudget
+from sinchole.kernel import KernelProfile, PrefilteredKernelProfile
+from sinchole.reader import MemoryBudget
 
 from ..header import HeaderData
 from ..sampling import sample_units
@@ -313,7 +311,7 @@ def load_delivery(root, manifest, options, *, package=None):
         package: Open native package providing its measured arrays and header cards.
 
     Returns:
-        A Delivery ready for yippy.sinc construction, with no legacy transforms.
+        A Delivery ready for sinchole construction, with no legacy transforms.
     """
     root = Path(root)
     for key in (
@@ -378,15 +376,39 @@ def load_delivery(root, manifest, options, *, package=None):
             raise ValueError("METADATA_CONFLICT: monochromatic wavelength metadata")
     if spectral.get("band_ready") and campaign is None:
         raise ValueError("Band-ready campaign requires a sampling minimum")
-    validate_declarations(
-        manifest["normalization"],
-        manifest["lambda0_m"] * m2nm,
-        manifest["diameter_m"],
-        manifest.get("support_extent_D"),
-        manifest.get("premises"),
-        (manifest.get("reflection") or {}).get("kind"),
-        manifest["layout"] == "quadrant_rectangle",
-    )
+    norm = manifest["normalization"]
+    if not isinstance(norm, dict) or norm.get("kind") not in (
+        "incident_photon",
+        "unocculted_peak",
+    ):
+        raise ValueError("Unknown or missing normalization reference")
+    for key, raw in (
+        ("reference_nm", manifest["lambda0_m"] * m2nm),
+        ("diameter_m", manifest["diameter_m"]),
+    ):
+        value = float(raw)
+        if not np.isfinite(value) or value <= 0:
+            raise ValueError("Invalid physical geometry: " + key)
+    support = manifest.get("support_extent_D")
+    if support is not None:
+        support = np.asarray(support, np.float64)
+        if support.shape != (2,) or not np.all(np.isfinite(support) & (support > 0)):
+            raise ValueError("Support extents require two finite positive values")
+    for entry in (manifest.get("premises") or {}).values():
+        if not isinstance(entry, dict):
+            raise ValueError("Premises require keyed evidence records")
+        if entry.get("value") is False:
+            raise ValueError("METADATA_CONFLICT: explicitly false physical premise")
+        if entry.get("evidence") == 2:
+            raise ValueError(
+                "Externally established premises require verified external evidence"
+            )
+    reflection_kind = (manifest.get("reflection") or {}).get("kind")
+    if manifest["layout"] == "quadrant_rectangle" and reflection_kind not in (
+        None,
+        "two_axis_pixel_flip_v1",
+    ):
+        raise ValueError("Unsupported quadrant reflection kind")
     _domain(manifest.get("served"), options.domain)
     if (
         manifest["layout"] == "full_rectangle"
@@ -561,7 +583,7 @@ def load_delivery(root, manifest, options, *, package=None):
 
 
 def admit_delivery(delivery, options):
-    """Map validated delivery declarations to the installed yippy.sinc API.
+    """Map validated delivery declarations to the installed sinchole API.
 
     Args:
         delivery: Validated delivery.

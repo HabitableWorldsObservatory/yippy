@@ -7,9 +7,8 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 from hwoutils.precision import like
-
-from .sinc import Domain, MemoryBudget, ReadPolicy
-from .sinc.evidence import BoundKind, Reason, Status
+from sinchole import Domain, MemoryBudget, ReadPolicy
+from sinchole.evidence import BoundKind, Reason, Status
 
 
 @dataclass(frozen=True)

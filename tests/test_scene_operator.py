@@ -8,6 +8,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+import sinchole
 from hwoutils.leaves import as_float_leaf
 from hwoutils.memory import MemoryLimit
 from hwoutils.numerics import roundoff
@@ -15,7 +16,6 @@ from hwoutils.testbudget.compiles import compile_count, install
 from optixstuff.grids import Frame, Image, Measure, PixelGrid
 from synthetic_yip import write_synthetic_yip
 
-import yippy.sinc
 from yippy import (
     BlendSceneOperator,
     MaskedSceneOperator,
@@ -188,8 +188,8 @@ def test_budget_refuses_before_building_and_none_disables_it(syn_coro_2d):
 
 def test_refusal_is_the_shared_memory_limit():
     """Fails if the sinc refusal stops being a hwoutils MemoryLimit or loses routing."""
-    assert issubclass(yippy.sinc.MemoryLimit, MemoryLimit)
-    assert issubclass(yippy.sinc.MemoryLimit, yippy.sinc.AdmissionRefused)
+    assert issubclass(sinchole.MemoryLimit, MemoryLimit)
+    assert issubclass(sinchole.MemoryLimit, sinchole.AdmissionRefused)
     assert issubclass(MemoryLimit, ValueError)
 
 

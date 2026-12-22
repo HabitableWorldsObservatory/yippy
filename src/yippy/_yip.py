@@ -19,6 +19,7 @@ from optixstuff.performance import (
     SampledProfile,
     performance_curves,
 )
+from sinchole.evidence import Reason
 
 from ._offax import LayoutKind
 from ._offjax import OffJAX
@@ -36,7 +37,6 @@ from .interpolation import SincOptions, blend_read
 from .logger import logger
 from .performance import _iter_xaxis_positions, resolve_leakage_rule
 from .sampling import fraction_image
-from .sinc.evidence import Reason
 
 # Sampling changes invalidate both cached performance and detector responses.
 _SAMPLING_CACHE_VERSION = 3

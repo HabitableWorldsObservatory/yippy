@@ -20,11 +20,10 @@ from pathlib import Path
 import numpy as np
 from hwoutils.constants import m2nm
 from hwoutils.precision import host_build, require_float64
-
-from yippy.sinc.admission import MIRROR_TOLERANCE, judge_checks
-from yippy.sinc.evidence import AdmissionRefused, reason_names
-from yippy.sinc.kernel import KernelProfile
-from yippy.sinc.planner import (
+from sinchole.admission import MIRROR_TOLERANCE, judge_checks
+from sinchole.evidence import AdmissionRefused, reason_names
+from sinchole.kernel import KernelProfile
+from sinchole.planner import (
     plan_cell_checks,
     plan_mirror_bases,
     plan_radial_checks,
@@ -67,8 +66,8 @@ class ValidationReport:
         failures: One sentence per failed requirement, empty on a pass.
         notes: Advisory remarks that do not change the verdict.
         integrity_error: Message of the first yippy integrity failure, or None.
-        reasons: yippy.sinc reason names that refused or flagged admission.
-        admitted: Whether yippy.sinc admitted the grid.
+        reasons: sinchole reason names that refused or flagged admission.
+        admitted: Whether sinchole admitted the grid.
         receipt_id: Identity of the admission receipt, or None if none exists.
         rho: Kernel occupancy per axis, x then y, or None if not computable.
         interior_residuals: Per interior check, max abs difference over local peak.
@@ -189,7 +188,7 @@ def validate(path, product_id=None, acceptance_level=ACCEPTANCE_LEVEL):
     """Check a sinc delivery directory the way yippy will read it.
 
     Runs every yippy integrity check (hashes, FITS and CSV agreement,
-    declarations), then yippy.sinc admission in binary64, and gathers the
+    declarations), then sinchole admission in binary64, and gathers the
     interior, mirror and axis residuals from the admission receipt.
 
     Args:
@@ -240,7 +239,7 @@ def validate(path, product_id=None, acceptance_level=ACCEPTANCE_LEVEL):
             receipt = refusal.receipt
             reasons = reason_names(refusal.reason_bits)
     if not admitted and not failures:
-        failures.append("yippy.sinc refused admission: " + (", ".join(reasons) or "?"))
+        failures.append("sinchole refused admission: " + (", ".join(reasons) or "?"))
 
     interior = tuple(
         float(v) for v in (receipt.empirical_local_peak if receipt else ())
