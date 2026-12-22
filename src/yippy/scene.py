@@ -15,7 +15,6 @@ from ._jax_funcs import (
     _whole_pixel_shift,
     blend_pad,
     idw_read_plan,
-    separable_read_plan,
 )
 from .logger import logger
 from .sinc.scene import AbstractSceneOperator
@@ -212,39 +211,22 @@ def _read_plan(backend):
     """Close over host offsets, then read at the dtype of each source position."""
     scale = float(backend.pixel_scale_arcsec.value)
     xsym, ysym = bool(backend.x_symmetric), bool(backend.y_symmetric)
-    if backend.type == "1d":
-        x_offsets, y_offsets = map(np.asarray, (backend.x_offsets, backend.y_offsets))
-        indices = jnp.asarray(backend.offset_to_flat_idx)
+    x_offsets, y_offsets = map(
+        np.asarray, (backend.flat_x_offsets, backend.flat_y_offsets)
+    )
 
-        def read(x, y):
-            return separable_read_plan(
-                x,
-                y,
-                scale,
-                like(x_offsets, x),
-                like(y_offsets, y),
-                indices,
-                xsym,
-                ysym,
-                "1d",
-            )
-
-    else:
-        x_offsets, y_offsets = map(
-            np.asarray, (backend.flat_x_offsets, backend.flat_y_offsets)
+    def read(x, y):
+        return idw_read_plan(
+            x,
+            y,
+            scale,
+            like(x_offsets, x),
+            like(y_offsets, y),
+            xsym,
+            ysym,
+            backend.type,
+            backend.blend,
         )
-
-        def read(x, y):
-            return idw_read_plan(
-                x,
-                y,
-                scale,
-                like(x_offsets, x),
-                like(y_offsets, y),
-                xsym,
-                ysym,
-                backend.type,
-            )
 
     return read
 
@@ -362,8 +344,8 @@ def _preshift(psfs, frac_yx, kx, ky, n_pad, n_fft):
 class BlendSceneOperator(AbstractSceneOperator):
     """A blend-interpolated scene render, regrouped by stored PSF node.
 
-    A blend read is a weighted sum of the four nearest stored PSFs, each
-    translated to the source. On the native pixel grid a translation is a whole
+    A blend read is a weighted sum of the stored PSFs around the source, each
+    translated to it. On the native pixel grid a translation is a whole
     number of pixels plus a remainder that depends on the stored PSF alone, so
     the image is one FFT product per stored PSF: the stored PSF shifted once by
     its remainder, times the map of source flux weighted at each whole-pixel

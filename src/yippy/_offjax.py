@@ -13,12 +13,8 @@ from jax.sharding import PartitionSpec as P
 from optixstuff.grids import Image, Measure, PixelGrid
 from scipy.spatial import ConvexHull, QhullError
 
-from ._jax_funcs import (
-    blend_pad,
-    clamp_to_radius,
-    synthesize_psf_idw,
-    synthesize_psf_separable,
-)
+from ._blend import OffsetBlend
+from ._jax_funcs import blend_pad, clamp_to_radius, synthesize_psf_idw
 from ._offax import OffAx
 from .sampling import fraction_image
 
@@ -92,6 +88,7 @@ class OffJAX(OffAx, eqx.Module):
         source_extent_lod: Maximum absolute source offset on each axis in lambda/D.
         kx: Padded real FFT frequencies along x.
         ky: Padded FFT frequencies along y.
+        blend: The images around a source and their weights.
     """
 
     grid: PixelGrid
@@ -116,6 +113,7 @@ class OffJAX(OffAx, eqx.Module):
     source_extent_lod: tuple[float, float] = eqx.field(static=True)
     kx: jax.Array
     ky: jax.Array
+    blend: OffsetBlend
     _hull: tuple[HostGrid, HostGrid, HostGrid] | None = eqx.field(static=True)
 
     def __init__(
@@ -128,6 +126,7 @@ class OffJAX(OffAx, eqx.Module):
         downsample_shape: tuple[int, int] | None = None,
         *,
         sample_kind="point",
+        sky: Image | None = None,
     ) -> None:
         """Prepare JAX interpolation arrays from the native samples.
 
@@ -142,6 +141,8 @@ class OffJAX(OffAx, eqx.Module):
             downsample_shape: Optional (ny, nx) target shape for the stored PSFs.
             sample_kind: How stored pixel values sample the image: ``"point"``,
                 ``"integral"`` or ``"mean"``.
+            sky: Sky transmission in the frame of ``grid``. It guides the light of a
+                source between offsets.
         """
         super().__init__(
             psfs,
@@ -151,6 +152,9 @@ class OffJAX(OffAx, eqx.Module):
             y_symmetric,
             downsample_shape,
             sample_kind=sample_kind,
+        )
+        self.blend = OffsetBlend(
+            self.flat_offsets, self.type, self.flat_psfs, self.grid, sky
         )
 
         dtype = float_dtype()
@@ -197,36 +201,22 @@ class OffJAX(OffAx, eqx.Module):
 
     @eqx.filter_jit
     def _create_psf(self, x, y):
-        pitch = like(self.grid.step, x)
-        n_pad = blend_pad(self.flat_psfs.shape[-1])
-        if self.type == "1d":
-            return synthesize_psf_separable(
-                x,
-                y,
-                pitch,
-                self.flat_psfs,
-                self.x_offsets,
-                self.y_offsets,
-                self.offset_to_flat_idx,
-                self.kx,
-                self.ky,
-                n_pad,
-                self.x_symmetric,
-                self.y_symmetric,
-                self.type,
-            )
+        if self.type != "1d":
+            x, y = clamp_to_radius(x, y, self.source_radius_lod)
         return synthesize_psf_idw(
-            *clamp_to_radius(x, y, self.source_radius_lod),
-            pitch,
+            x,
+            y,
+            like(self.grid.step, x),
             self.flat_psfs,
             self.flat_x_offsets,
             self.flat_y_offsets,
             self.kx,
             self.ky,
-            n_pad,
+            blend_pad(self.flat_psfs.shape[-1]),
             self.x_symmetric,
             self.y_symmetric,
             self.type,
+            self.blend,
         )
 
     @eqx.filter_jit

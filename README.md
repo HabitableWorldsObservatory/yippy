@@ -195,6 +195,21 @@ estimate exceeds `max_bytes`, on every route including prefiltered products;
 pass a larger value, or `None` to skip the check. Prefiltered and per-source
 routes read the stored PSF grid.
 
+## Between the offsets of a package
+
+At a delivered offset `source_psfs` returns the delivered image. Between offsets it
+moves the images around the source to it and mixes them. Where the light of a source
+changes by more than a tenth from one image to the next, the light of the read covers
+the same share of that change as the sky transmission map does on the way, along the
+direction of the source. A steep rise beside a mask is then followed even where a
+package holds few offsets. Where the map does not show the change, the light follows a
+monotone curve through the totals of the images. The shapes are mixed with the same
+shares, each image divided by its own light. The scene operator uses the same weights.
+
+The shape beside a mask remains an estimate: on `eac1_aavc_2d`, whose offsets lie at 1.0
+and 1.6 lambda/D, do not rely on single pixels of a source between them. A versioned
+delivery that falls back to blending mixes its images in proportion to the distance.
+
 ## Performance records
 
 `coro.curves(rule)` returns an `optixstuff.PerformanceCurves` containing

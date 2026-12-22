@@ -891,15 +891,18 @@ def idw_read_plan(
     x_symmetric,
     y_symmetric,
     input_type,
+    blend=None,
 ):
     """Return the nodes, weights and pixel shifts of one polar blend read.
 
-    The result is ``(indices, weights, shift_x, shift_y)``, four entries each. A
-    PSF read is the weighted sum of the four nodes, each translated by its
+    The result is ``(indices, weights, shift_x, shift_y)``, one entry per node. A
+    PSF read is the weighted sum of the nodes, each translated by its
     shift in the canonical quadrant, then reflected for negative coordinates
     when the response is symmetric.
 
-    The weights are bilinear in radius and azimuth. Nodes of one radius form a
+    ``blend`` picks the nodes and weighs them so that the total light of the
+    read follows the light of a source there. The rest describes a read without
+    it. The weights are bilinear in radius and azimuth. Nodes of one radius form a
     ring; the read takes the two rings that bracket the query radius, linear in
     radius, and in each ring the two nodes that bracket the query azimuth,
     linear in angle. Both interpolations are linear, so the read is continuous
@@ -922,11 +925,12 @@ def idw_read_plan(
         input_type: Layout of the tabulated offsets: "2dq" folds the query
             into the first quadrant, "1d" uses its radial separation, and any
             other value uses (x, y) unchanged.
+        blend: ``OffsetBlend`` of the table, or None for bilinear weights.
 
     Returns:
-        A tuple ``(indices, weights, shift_x, shift_y)``, each of shape (4,):
-        the node indices, the bilinear weights, and the pixel shifts along x
-        and y.
+        A tuple ``(indices, weights, shift_x, shift_y)``, each of shape (4,), or
+        (2,) with the ``blend`` of a "1d" table: the node indices, their weights,
+        and the pixel shifts along x and y.
     """
     # Handle Symmetry (Map to 1st Quadrant if 2DQ)
     if input_type == "2dq":
@@ -941,28 +945,31 @@ def idw_read_plan(
     r_q = _safe_hypot(_x, _y)
     at_origin = r_q == 0
     theta_q = jnp.arctan2(_y, jnp.where(at_origin, like(1, _x), _x))
-    r_n = jnp.hypot(flat_x_offsets, flat_y_offsets)
-    theta_n = jnp.arctan2(flat_y_offsets, flat_x_offsets)
+    if blend is not None:
+        inds, weights = blend(r_q, theta_q)
+    else:
+        r_n = jnp.hypot(flat_x_offsets, flat_y_offsets)
+        theta_n = jnp.arctan2(flat_y_offsets, flat_x_offsets)
 
-    # Bracketing ring radii; a missing side repeats the other, giving t = 0.
-    inf = like(jnp.inf, r_n)
-    below = r_n <= r_q + _RING_TOL * (1.0 + r_q)
-    r_lo = jnp.max(jnp.where(below, r_n, -inf))
-    r_hi = jnp.min(jnp.where(below, inf, r_n))
-    r_lo = jnp.where(jnp.isfinite(r_lo), r_lo, r_hi)
-    r_hi = jnp.where(jnp.isfinite(r_hi), r_hi, r_lo)
-    gap = r_hi - r_lo
-    safe_gap = jnp.where(gap > 0, gap, like(1, gap))
-    t = jnp.where(gap > 0, jnp.clip((r_q - r_lo) / safe_gap, 0, 1), like(0, gap))
+        # Bracketing ring radii; a missing side repeats the other, giving t = 0.
+        inf = like(jnp.inf, r_n)
+        below = r_n <= r_q + _RING_TOL * (1.0 + r_q)
+        r_lo = jnp.max(jnp.where(below, r_n, -inf))
+        r_hi = jnp.min(jnp.where(below, inf, r_n))
+        r_lo = jnp.where(jnp.isfinite(r_lo), r_lo, r_hi)
+        r_hi = jnp.where(jnp.isfinite(r_hi), r_hi, r_lo)
+        gap = r_hi - r_lo
+        safe_gap = jnp.where(gap > 0, gap, like(1, gap))
+        t = jnp.where(gap > 0, jnp.clip((r_q - r_lo) / safe_gap, 0, 1), like(0, gap))
 
-    inds, weights = [], []
-    for ring_r, ring_w in ((r_lo, 1.0 - t), (r_hi, t)):
-        ahead, behind, w_ahead = _angular_bracket(
-            theta_q, theta_n, jnp.abs(r_n - ring_r) <= _RING_TOL * (1.0 + ring_r)
-        )
-        inds += [ahead, behind]
-        weights += [ring_w * w_ahead, ring_w * (1.0 - w_ahead)]
-    inds, weights = jnp.stack(inds), jnp.stack(weights)
+        inds, weights = [], []
+        for ring_r, ring_w in ((r_lo, 1.0 - t), (r_hi, t)):
+            ahead, behind, w_ahead = _angular_bracket(
+                theta_q, theta_n, jnp.abs(r_n - ring_r) <= _RING_TOL * (1.0 + ring_r)
+            )
+            inds += [ahead, behind]
+            weights += [ring_w * w_ahead, ring_w * (1.0 - w_ahead)]
+        inds, weights = jnp.stack(inds), jnp.stack(weights)
 
     # Interpolate in the canonical quadrant, then reflect the finished image.
     # Reflecting before a fractional FFT shift can disagree at the Nyquist
@@ -987,13 +994,19 @@ def synthesize_psf_idw(
     x_symmetric,
     y_symmetric,
     input_type,
+    blend=None,
 ):
-    """Synthesize a PSF from polar-ring nodes by bilinear (radius, azimuth) blending.
+    """Synthesize a PSF from polar-ring nodes by blending in radius and azimuth.
 
     See ``idw_read_plan`` for the weights. Each neighbor contributes only
     inside its stored window translated by the whole-pixel part of its shift;
     beyond it the table has no data. The result is a PSF, not a
     flux-normalized image.
+
+    For 1D input the nodes are the tabulated PSFs along +x at the radial
+    separation of (x, y). They are mirrored for x < 0 or y < 0 and translated,
+    but not rotated to the position angle: rotation would also rotate the
+    pupil's diffraction structure, which is fixed on the detector.
 
     Args:
         x: X position of the source, in the same unit as ``flat_x_offsets``.
@@ -1009,6 +1022,7 @@ def synthesize_psf_idw(
         y_symmetric: Whether the response is symmetric about y=0.
         input_type: Layout of the tabulated offsets ("1d", "2dq" or other),
             as in ``idw_read_plan``.
+        blend: ``OffsetBlend`` of the table, or None for bilinear weights.
 
     Returns:
         The synthesized PSF at (x, y), shape (H, W), clipped to be
@@ -1023,8 +1037,9 @@ def synthesize_psf_idw(
         x_symmetric,
         y_symmetric,
         input_type,
+        blend,
     )
-    # Gather before widening so only the four shifted windows enter the FFT.
+    # Gather before widening so only the shifted windows enter the FFT.
     neighbors = like(flat_psfs[inds], weights)
 
     # Pad and FFT (Standard Shift Logic)

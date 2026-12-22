@@ -37,7 +37,7 @@ from .sampling import fraction_image
 from .sinc.evidence import Reason
 
 # Sampling changes invalidate both cached performance and detector responses.
-_SAMPLING_CACHE_VERSION = 3
+_SAMPLING_CACHE_VERSION = 4
 
 # Namespace of automatically managed cache entries. Schema 2 keys every entry
 # by a digest of its complete calculation identity; entries from earlier
@@ -154,6 +154,8 @@ class _YIPData:
                 "intensity grid; a YIP stores both on one native grid"
             )
 
+        self.sky_trans = sky_transmission_image(package)
+
         # Offaxis PSF of the planet as function of separation from the star
         self.offax = (
             backend
@@ -166,6 +168,9 @@ class _YIPData:
                 y_symmetric,
                 downsample_shape=downsample_shape,
                 sample_kind=self.offaxis_header.sample_kind,
+                sky=self.sky_trans
+                if self.sky_trans.grid.frame == self.offaxis_header.pixel_grid().frame
+                else None,
             )
         )
 
@@ -193,9 +198,6 @@ class _YIPData:
                 UserWarning,
                 stacklevel=2,
             )
-
-        # Get the sky_trans mask
-        self.sky_trans = sky_transmission_image(package)
 
         # PSF datacube axes are (source_y, source_x, y, x). Only a delivery that
         # mixes sinc and blend reads per source builds one; it is generated when

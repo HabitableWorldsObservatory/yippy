@@ -68,10 +68,10 @@ def _weighted_read(backend):
 def test_read_gradient_is_finite_and_matches_finite_difference(kind, name, backends):
     """The derivative of a read is finite and is the slope of the read.
 
-    The 1D and ring readers interpolate linearly between nodes, which leaves a
-    kink at a node: the derivative is a subgradient there, so each component
-    must lie between the backward and the forward difference. Elsewhere, and
-    on the 2dq grid, the central difference applies.
+    The weights of the images change slope at a node, which leaves a kink: the
+    derivative is a subgradient there, so each component must lie between the
+    backward and the forward difference. Elsewhere the central difference
+    applies.
 
     Fails if a gradient is NaN or infinite at a node or at the origin, or is
     not the slope of the read.
@@ -86,7 +86,7 @@ def test_read_gradient_is_finite_and_matches_finite_difference(kind, name, backe
     f0 = float(f0)
     assert np.all(np.isfinite(grad)), f"gradient is not finite at {name}: {grad}"
     central = np.array([(fx[0] - fx[1]) / (2 * H), (fy[0] - fy[1]) / (2 * H)])
-    if kind in ("1d", "rings") and name == "node":
+    if name == "node":
         forward = np.array([(fx[0] - f0) / H, (fy[0] - f0) / H])
         backward = np.array([(f0 - fx[1]) / H, (f0 - fy[1]) / H])
         low, high = np.minimum(forward, backward), np.maximum(forward, backward)

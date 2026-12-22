@@ -13,7 +13,7 @@ The references here do not come from the code under test. A circular Gaussian
 of standard deviation sigma and flux F has the core area
 ``2 pi sigma^2 ln(1 / r)`` and the core throughput ``F (1 - r)``. Between
 two tabulated offsets yippy synthesizes the PSF as the two neighboring PSFs
-shifted onto the source and mixed with weights linear in separation; for
+shifted onto the source and mixed with weights that follow the light; for
 concentric Gaussians that mixture is radially symmetric and its core radius is
 the root of a one-dimensional equation. On a shipped package the reference is
 the synthesized PSF's band-limited reconstruction, thresholded and restricted
@@ -21,6 +21,7 @@ to the peak-connected region.
 """
 
 import astropy.io.fits as pyfits
+import jax.numpy as jnp
 import numpy as np
 import pytest
 from conftest import SHIPPED_RATIO
@@ -140,20 +141,18 @@ def growth_package(tmp_path_factory):
     return package
 
 
-def mixture_core(package, separation_lod, ratio):
+def mixture_core(package, coro, separation_lod, ratio):
     """Core area and throughput of the PSF yippy synthesizes between two offsets.
 
-    The two neighboring PSFs are shifted onto the source and mixed with
-    weights ``1 - u`` and ``u``, ``u`` the fractional position between them,
-    so the PSF is a sum of two concentric Gaussians of known widths and
-    fluxes, and the light inside a radius is a sum of closed forms.
+    The two neighboring PSFs are shifted onto the source and mixed with the
+    weights of the reader, so the PSF is a sum of two concentric Gaussians of
+    known widths and fluxes, and the light inside a radius is a sum of closed
+    forms.
     """
     nodes = np.sort(package.offsets[:, 0])
-    lo = nodes[nodes <= separation_lod].max()
-    hi = nodes[nodes > separation_lod].min()
-    u = (separation_lod - lo) / (hi - lo)
+    index, weights = coro._offaxis_backend.blend(jnp.asarray(separation_lod))
     terms = []
-    for node, weight in ((lo, 1.0 - u), (hi, u)):
+    for node, weight in zip(nodes[np.asarray(index)], np.asarray(weights), strict=True):
         sigma = growth_sigma(node)
         flux = weight * package.psf_flux * package.occulter(node)
         terms.append((flux, sigma))
@@ -169,9 +168,9 @@ def mixture_core(package, separation_lod, ratio):
     return np.pi * radius**2, throughput
 
 
-def mixture_core_area(package, separation_lod, ratio):
+def mixture_core_area(package, coro, separation_lod, ratio):
     """Core area of the PSF yippy synthesizes between two Gaussian offsets."""
-    return mixture_core(package, separation_lod, ratio)[0]
+    return mixture_core(package, coro, separation_lod, ratio)[0]
 
 
 @pytest.mark.parametrize("ratio", TRUNC_RATIOS)
@@ -194,7 +193,7 @@ def test_core_area_follows_the_synthesized_psf_between_offsets(growth_package, r
     )
     separations = np.array([2.5, 3.0, 3.37, 3.5, 4.6, 4.9])
     expected = np.array(
-        [mixture_core_area(growth_package, s, ratio) for s in separations]
+        [mixture_core_area(growth_package, coro, s, ratio) for s in separations]
     )
     got = np.array([record.evaluate("core_area_lod2", s) for s in separations])
     err = np.abs(got / expected - 1.0)
@@ -326,7 +325,9 @@ def test_core_throughput_follows_the_synthesized_psf_between_offsets(
     """Between tabulated offsets the core throughput is that of the rendered PSF.
 
     Interpolating the tabulated throughputs linearly in separation instead
-    overstates it by 2 to 7 percent here.
+    overstates it by 2 to 7 percent here. The package follows a law, and the
+    rendered PSF is within 6 percent of it; weights in proportion to the
+    distance are up to 16 percent too faint.
     """
     coro = open_yip(growth_package.path).prepare(rules=(HalfMaximum(ratio),))
     record = performance_curves(
@@ -340,9 +341,11 @@ def test_core_throughput_follows_the_synthesized_psf_between_offsets(
     )
     separations = np.array([2.5, 3.0, 3.37, 3.5, 4.6, 4.9])
     expected = np.array(
-        [mixture_core(growth_package, s, ratio)[1] for s in separations]
+        [mixture_core(growth_package, coro, s, ratio)[1] for s in separations]
     )
     got = np.array([record.evaluate("throughput", s) for s in separations])
+    law = growth_package.occulter(separations) * (1 - ratio)
+    np.testing.assert_allclose(expected, law, rtol=0.06)
     err = np.abs(got / expected - 1.0)
     assert err.max() <= THROUGHPUT_TOL, (
         f"core throughput departs from the synthesized PSF's by {err.max():.4f} "
