@@ -197,6 +197,30 @@ estimate exceeds `max_bytes`, on every route including prefiltered products;
 pass a larger value, or `None` to skip the check. Prefiltered and per-source
 routes read the stored PSF grid.
 
+## Between the offsets of a package
+
+At a delivered offset `source_psfs` returns the delivered image. Between offsets it
+moves the images around the source to it and mixes them. Where the light of a
+source rises by more than a tenth from one offset to the next, it follows the sky
+transmission map of the package, and elsewhere a monotone curve through the
+totals of the images. The shape of the image is mixed from the shapes in the same
+proportion. A package whose offsets form a square lattice is mixed in proportion
+to the distance.
+
+For an error of 1 percent in the light within 0.7 lambda/D of a source, deliver
+offsets
+
+- 0.1 lambda/D apart where a source keeps less than a quarter of its final light,
+- 0.2 apart from there to 0.5 lambda/D beyond the place where it keeps 95 percent,
+- 0.4 apart to 3 lambda/D, and 3 apart beyond,
+
+which takes 23 to 29 offsets along one axis out to 30 lambda/D. A package on
+rings needs an image every 30 degrees, and every 15 degrees within 1.6 lambda/D
+if single pixels matter. These numbers come from coronagraphs of second, fourth
+and sixth order with a closed form, and hold where a source keeps over a tenth of
+its light. The sky map should be free of noise: a scatter of 3 percent, as in the
+public packages, costs up to 1.5 percent of the light.
+
 ## Performance records
 
 `coro.curves(rule)` returns an `optixstuff.PerformanceCurves` containing

@@ -587,12 +587,14 @@ def test_plan_reader_pads_without_changing_the_plan(syn_coro_2d):
             xsym,
             ysym,
             kind,
+            backend.blend,
         )
     )(x, y)
     padded = _read_plan_chunk(
         jnp.pad(x, (0, 5), mode="edge"),
         jnp.pad(y, (0, 5), mode="edge"),
         offsets,
+        backend.blend,
         switches,
     )
     # Integer plan entries must match exactly. Float weights are compared to

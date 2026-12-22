@@ -129,8 +129,8 @@ def core_separations(coro: Coronagraph, step_lod: float = CORE_STEP_LOD) -> np.n
     offsets beyond the end of the grid keep their own PSFs.
 
     The tabulated offsets inside that range are added to the grid: yippy
-    mixes the two neighboring PSFs with weights linear in separation, so the
-    synthesized PSF, and its core, change slope at each offset.
+    mixes the two neighboring PSFs, so the synthesized PSF, and its core, change
+    slope at each offset.
 
     Args:
         coro: Loaded public Coronagraph.

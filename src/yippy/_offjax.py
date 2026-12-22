@@ -10,6 +10,7 @@ from jax import device_put
 from optixstuff.grids import Image, Measure, PixelGrid
 from scipy.spatial import ConvexHull, QhullError
 
+from ._blend import OffsetBlend
 from ._jax_funcs import (
     blend_pad,
     clamp_to_radius,
@@ -92,6 +93,8 @@ class OffJAX(OffAx, eqx.Module):
         source_extent_lod: Maximum absolute source offset on each axis in lambda/D.
         kx: Padded real FFT frequencies along x.
         ky: Padded FFT frequencies along y.
+        blend: Weights of the images on either side of a source, or None where they are
+            linear in its position.
     """
 
     grid: PixelGrid
@@ -116,6 +119,7 @@ class OffJAX(OffAx, eqx.Module):
     source_extent_lod: tuple[float, float] = eqx.field(static=True)
     kx: jax.Array
     ky: jax.Array
+    blend: OffsetBlend | None
     _hull: tuple[HostGrid, HostGrid, HostGrid] | None = eqx.field(static=True)
 
     def __init__(
@@ -128,6 +132,7 @@ class OffJAX(OffAx, eqx.Module):
         downsample_shape: tuple[int, int] | None = None,
         *,
         sample_kind="point",
+        sky: Image | None = None,
     ) -> None:
         """Prepare JAX interpolation arrays from the native samples.
 
@@ -142,6 +147,8 @@ class OffJAX(OffAx, eqx.Module):
             downsample_shape: Optional (ny, nx) target shape for the stored PSFs.
             sample_kind: How stored pixel values sample the image: ``"point"``,
                 ``"integral"`` or ``"mean"``.
+            sky: Sky transmission in the frame of ``grid``. It guides the light of a
+                source between offsets.
         """
         record = prepare_offaxis(
             psfs, offsets, grid, downsample_shape, sample_kind=sample_kind
@@ -196,6 +203,13 @@ class OffJAX(OffAx, eqx.Module):
             if hull is None
             else tuple(HostGrid(axis) for axis in (*hull[0].T, hull[1]))
         )
+        blend = OffsetBlend(record.flat_psfs, nodes, record.grid, sky)
+        # One ring has no next one. A table along one axis is read offset by offset, so
+        # none may be negative or coincide with another.
+        usable = blend.radius.size > 1
+        if self.type == LayoutKind.RADIAL:
+            usable = usable and np.array_equal(blend.radius, self.x_offsets)
+        self.blend = blend if usable else None
         self.flat_offsets = device_put(jnp.asarray(flat_offsets, dtype))
         self.x_inds = device_put(jnp.asarray(record.x_inds, jnp.int32))
         self.y_inds = device_put(jnp.asarray(record.y_inds, jnp.int32))
@@ -207,6 +221,18 @@ class OffJAX(OffAx, eqx.Module):
 
     @eqx.filter_jit
     def _create_psf(self, x, y):
+        read = self._blend_psf(x, y)
+        # A delivered offset gives its image to the last bit, and the slope of the read.
+        node_x = jnp.abs(x) if self.x_symmetric else x
+        node_y = jnp.abs(y) if self.y_symmetric else y
+        here = (self.flat_x_offsets == node_x) & (self.flat_y_offsets == node_y)
+        image = like(self.flat_psfs[jnp.argmax(here)], read)
+        image = jnp.where(self.x_symmetric & (x < 0), image[:, ::-1], image)
+        image = jnp.where(self.y_symmetric & (y < 0), image[::-1], image)
+        exact = image + (read - jax.lax.stop_gradient(read))
+        return jnp.where(jnp.any(here), exact, read)
+
+    def _blend_psf(self, x, y):
         pitch = like(self.grid.step, x)
         n_pad = blend_pad(self.flat_psfs.shape[-1])
         if self.type == LayoutKind.RADIAL:
@@ -224,6 +250,7 @@ class OffJAX(OffAx, eqx.Module):
                 self.x_symmetric,
                 self.y_symmetric,
                 self.type,
+                self.blend,
             )
         return synthesize_psf_idw(
             *clamp_to_radius(x, y, self.source_radius_lod),
@@ -237,6 +264,7 @@ class OffJAX(OffAx, eqx.Module):
             self.x_symmetric,
             self.y_symmetric,
             self.type,
+            self.blend,
         )
 
     @eqx.filter_jit

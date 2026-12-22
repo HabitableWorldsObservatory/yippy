@@ -17,6 +17,8 @@ from hwoutils.fft import (
 from hwoutils.precision import like
 from jax import lax
 
+from ._blend import RING_TOL
+
 
 def create_shift_mask(psf, shift_x, shift_y, x_grid, y_grid, fill_val=1):
     """Create a mask to identify valid pixels to average.
@@ -637,6 +639,7 @@ def separable_read_plan(
     x_symmetric,
     y_symmetric,
     input_type,
+    blend=None,
 ):
     """Return the nodes, weights and pixel shifts of one separable blend read.
 
@@ -657,6 +660,8 @@ def separable_read_plan(
         y_symmetric: Whether the response is symmetric about y=0.
         input_type: Layout of the tabulated offsets, "1d" or "2dq"; any other
             value is read with the 2D quarter lookup.
+        blend: ``OffsetBlend`` of a "1d" table, whose rings are its offsets, or None
+            for weights that are linear in the position.
 
     Returns:
         A tuple ``(flat_indices, weights, shift_x, shift_y)``, each with one
@@ -671,12 +676,17 @@ def separable_read_plan(
         _x, _y = convert_xy_2DQ(x, y)
         inds, offsets = get_near_inds_offsets_2D(x_offsets, y_offsets, _x, _y)
 
+    if blend is not None:
+        ring, weights = blend(_x)
+        inds = jnp.array([[ring, 0], [ring + 1, 0]])
+        offsets = jnp.stack([x_offsets[inds[:, 0]], y_offsets[inds[:, 1]]], axis=1)
+
     # Use the index mapping to get flat_psfs indices from (x_idx, y_idx) pairs
     flat_indices = offset_to_flat_idx[inds[:, 0], inds[:, 1]]
 
     # We calculate weights based on the relative position of _x/_y
     # within the bounding box of the neighbors found.
-    if input_type == "1d":
+    if blend is None and input_type == "1d":
         # Neighbors are: [x_low, 0], [x_high, 0]
         x0 = offsets[0, 0]
         x1 = offsets[1, 0]
@@ -697,7 +707,7 @@ def separable_read_plan(
         # Safety: If span was 0, force weight to [1, 0]
         weights = jnp.where(x1 == x0, jnp.array([1.0, 0.0], weights.dtype), weights)
 
-    else:  # 2D Case
+    elif blend is None:  # 2D Case
         # Neighbors order from get_near_inds_offsets_2D is:
         # 0: (x0, y0), 1: (x0, y1), 2: (x1, y0), 3: (x1, y1)
         x0 = offsets[0, 0]
@@ -758,6 +768,7 @@ def synthesize_psf_separable(
     x_symmetric,
     y_symmetric,
     input_type,
+    blend=None,
 ):
     """Synthesizes PSF using separable 1D FFTs.
 
@@ -798,6 +809,8 @@ def synthesize_psf_separable(
             Whether PSFs are symmetric about y=0.
         input_type:
             Type of input data ("1d", "2dq", or "2df").
+        blend:
+            ``OffsetBlend`` of a "1d" table, or None for linear weights.
 
     Returns:
         Synthesized PSF at the requested (x, y) position, shape (H, W).
@@ -812,6 +825,7 @@ def synthesize_psf_separable(
         x_symmetric,
         y_symmetric,
         input_type,
+        blend,
     )
     neighbors = flat_psfs[flat_indices]
 
@@ -851,12 +865,6 @@ def synthesize_psf_separable(
     return psf
 
 
-# Nodes whose radii differ by less than this fraction of (1 + radius) share a
-# ring. It is wide enough for the single-precision rounding of the radii (about
-# 4e-6 lambda/D at 60) and far below any gap between rings.
-_RING_TOL = 1e-5  # tol: algorithm, 1e-5 dimensionless fraction of 1 + radius in LOD
-
-
 def _angular_bracket(theta_q, theta_n, member):
     """The two member nodes that bracket an angle, with their weights.
 
@@ -885,6 +893,7 @@ def idw_read_plan(
     x_symmetric,
     y_symmetric,
     input_type,
+    blend=None,
 ):
     """Return the nodes, weights and pixel shifts of one polar blend read.
 
@@ -893,17 +902,15 @@ def idw_read_plan(
     shift in the canonical quadrant, then reflected for negative coordinates
     when the response is symmetric.
 
-    The weights are bilinear in radius and azimuth. Nodes of one radius form a
-    ring; the read takes the two rings that bracket the query radius, linear in
-    radius, and in each ring the two nodes that bracket the query azimuth,
-    linear in angle. Both interpolations are linear, so the read is continuous
-    in position, reproduces a node exactly at the node, and follows a radial
-    ramp such as the throughput at the inner working angle instead of
-    saturating at the nearest node. Beyond the first or last ring the nearest
-    ring is used alone. A ring of one node (the origin) ignores the azimuth.
-
-    The weights sum to one and the read is a PSF, not a flux-normalized image:
-    its total is the bilinear interpolation of the node totals.
+    Nodes of one radius form a ring; the read takes the two rings that bracket
+    the query radius, and in each ring the two nodes that bracket the query
+    azimuth, linear in angle. ``blend`` gives the weights of the two rings. They
+    do not sum to one: the total of the read follows the light that it expects
+    there. Without it the weights are linear in radius and the total is the
+    bilinear interpolation of the node totals. Either read is continuous in
+    position and reproduces a node at the node. Beyond the first or last ring the
+    nearest ring is used alone. A ring of one node (the origin) ignores the
+    azimuth.
 
     Args:
         x: X position of the source, in the same unit as ``flat_x_offsets``.
@@ -916,11 +923,11 @@ def idw_read_plan(
         input_type: Layout of the tabulated offsets: "2dq" folds the query
             into the first quadrant, "1d" uses its radial separation, and any
             other value uses (x, y) unchanged.
+        blend: ``OffsetBlend`` of the table, or None for linear weights.
 
     Returns:
         A tuple ``(indices, weights, shift_x, shift_y)``, each of shape (4,):
-        the node indices, the bilinear weights, and the pixel shifts along x
-        and y.
+        the node indices, their weights, and the pixel shifts along x and y.
     """
     # Handle Symmetry (Map to 1st Quadrant if 2DQ)
     if input_type == "2dq":
@@ -938,21 +945,26 @@ def idw_read_plan(
     r_n = jnp.hypot(flat_x_offsets, flat_y_offsets)
     theta_n = jnp.arctan2(flat_y_offsets, flat_x_offsets)
 
-    # Bracketing ring radii; a missing side repeats the other, giving t = 0.
-    inf = like(jnp.inf, r_n)
-    below = r_n <= r_q + _RING_TOL * (1.0 + r_q)
-    r_lo = jnp.max(jnp.where(below, r_n, -inf))
-    r_hi = jnp.min(jnp.where(below, inf, r_n))
-    r_lo = jnp.where(jnp.isfinite(r_lo), r_lo, r_hi)
-    r_hi = jnp.where(jnp.isfinite(r_hi), r_hi, r_lo)
-    gap = r_hi - r_lo
-    safe_gap = jnp.where(gap > 0, gap, like(1, gap))
-    t = jnp.where(gap > 0, jnp.clip((r_q - r_lo) / safe_gap, 0, 1), like(0, gap))
+    if blend is not None:
+        ring, ring_weights = blend(r_q)
+        ring_radii = like(blend.radius, r_q)[jnp.stack([ring, ring + 1])]
+    else:
+        # Bracketing ring radii; a missing side repeats the other, giving t = 0.
+        inf = like(jnp.inf, r_n)
+        below = r_n <= r_q + RING_TOL * (1.0 + r_q)
+        r_lo = jnp.max(jnp.where(below, r_n, -inf))
+        r_hi = jnp.min(jnp.where(below, inf, r_n))
+        r_lo = jnp.where(jnp.isfinite(r_lo), r_lo, r_hi)
+        r_hi = jnp.where(jnp.isfinite(r_hi), r_hi, r_lo)
+        gap = r_hi - r_lo
+        safe_gap = jnp.where(gap > 0, gap, like(1, gap))
+        t = jnp.where(gap > 0, jnp.clip((r_q - r_lo) / safe_gap, 0, 1), like(0, gap))
+        ring_radii, ring_weights = (r_lo, r_hi), (1.0 - t, t)
 
     inds, weights = [], []
-    for ring_r, ring_w in ((r_lo, 1.0 - t), (r_hi, t)):
+    for ring_r, ring_w in zip(ring_radii, ring_weights, strict=True):
         ahead, behind, w_ahead = _angular_bracket(
-            theta_q, theta_n, jnp.abs(r_n - ring_r) <= _RING_TOL * (1.0 + ring_r)
+            theta_q, theta_n, jnp.abs(r_n - ring_r) <= RING_TOL * (1.0 + ring_r)
         )
         inds += [ahead, behind]
         weights += [ring_w * w_ahead, ring_w * (1.0 - w_ahead)]
@@ -981,8 +993,9 @@ def synthesize_psf_idw(
     x_symmetric,
     y_symmetric,
     input_type,
+    blend=None,
 ):
-    """Synthesize a PSF from polar-ring nodes by bilinear (radius, azimuth) blending.
+    """Synthesize a PSF from polar-ring nodes by blending in radius and azimuth.
 
     See ``idw_read_plan`` for the weights. Each neighbor contributes only
     inside its stored window translated by the whole-pixel part of its shift;
@@ -1003,6 +1016,7 @@ def synthesize_psf_idw(
         y_symmetric: Whether the response is symmetric about y=0.
         input_type: Layout of the tabulated offsets ("1d", "2dq" or other),
             as in ``idw_read_plan``.
+        blend: ``OffsetBlend`` of the table, or None for linear weights.
 
     Returns:
         The synthesized PSF at (x, y), shape (H, W), clipped to be
@@ -1017,6 +1031,7 @@ def synthesize_psf_idw(
         x_symmetric,
         y_symmetric,
         input_type,
+        blend,
     )
     # Gather before widening so only the four shifted windows enter the FFT.
     neighbors = like(flat_psfs[inds], weights)

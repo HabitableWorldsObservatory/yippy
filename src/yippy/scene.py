@@ -242,14 +242,14 @@ def _backend_token(backend):
     offsets, switches = _plan_operands(backend)
     digest = hashlib.blake2b(digest_size=8)
     digest.update(repr((switches, tuple(backend.flat_psfs.shape))).encode())
-    for a in offsets:
+    for a in (*offsets, *jax.tree.leaves(backend.blend)):
         if a is not None:
             digest.update(np.ascontiguousarray(a).tobytes())
     return digest.hexdigest()
 
 
 @partial(jax.jit, static_argnames=("switches",))
-def _read_plan_chunk(x, y, offsets, switches):
+def _read_plan_chunk(x, y, offsets, blend, switches):
     """Read the plan of a chunk of positions, one compile per shape and backend kind.
 
     The offsets are arguments, not closed-over constants, so that a second product
@@ -270,6 +270,7 @@ def _read_plan_chunk(x, y, offsets, switches):
                 xsym,
                 ysym,
                 "1d",
+                blend,
             )
         return idw_read_plan(
             x,
@@ -280,6 +281,7 @@ def _read_plan_chunk(x, y, offsets, switches):
             xsym,
             ysym,
             kind,
+            blend,
         )
 
     return jax.vmap(read)(x, y)
@@ -305,7 +307,8 @@ def _blend_plan(backend, grid, valid, itemsize):
             cx, cy = xs[i : i + _PLAN_CHUNK], ys[i : i + _PLAN_CHUNK]
             pad = _PLAN_CHUNK - cx.size
             cx, cy = (np.pad(c, (0, pad), mode="edge") for c in (cx, cy))
-            out = _read_plan_chunk(jnp.asarray(cx), jnp.asarray(cy), offsets, switches)
+            at = jnp.asarray(cx), jnp.asarray(cy)
+            out = _read_plan_chunk(*at, offsets, backend.blend, switches)
             parts.append([np.asarray(a)[: _PLAN_CHUNK - pad] for a in out])
         return xs, ys, parts
 
@@ -423,8 +426,8 @@ def _preshift(psfs, frac_yx, kx, ky, n_pad, n_fft):
 class BlendSceneOperator(AbstractSceneOperator):
     """A blend-interpolated scene render, regrouped by stored PSF node.
 
-    A blend read is a weighted sum of the four nearest stored PSFs, each
-    translated to the source. On the native pixel grid a translation is a whole
+    A blend read is a weighted sum of the stored PSFs around the source, each
+    translated to it. On the native pixel grid a translation is a whole
     number of pixels plus a remainder that depends on the stored PSF alone, so
     the image is one FFT product per stored PSF: the stored PSF shifted once by
     its remainder, times the map of source flux weighted at each whole-pixel

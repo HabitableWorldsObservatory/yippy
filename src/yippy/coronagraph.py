@@ -232,6 +232,12 @@ class Coronagraph(AbstractTableCoronagraph):
     offax_psf.fits, while sky_trans.fits may differ. N_LAM is an optional
     consistency check outside the specification.
 
+    A source at a delivered offset has the delivered image to the last bit. Between
+    offsets the images around it are moved to the source and mixed, with the light that
+    the sky transmission implies where it rises steeply (see ``OffsetBlend``). The dark
+    center that a mask leaves in an image moves with the image, so light within 1
+    lambda/D of the axis is not to be trusted.
+
     Attributes:
         grid: Native pixel grid of the off-axis PSFs, in lambda/D.
         stellar_grid: Native pixel grid of the stellar intensity maps, in lambda/D.
