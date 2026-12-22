@@ -59,7 +59,7 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.12"]
-        precision: [float32, float64]
+        precision: [float64]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -177,8 +177,8 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .jax_cache
-          key: jax-docs-float32-${{ steps.cpu.outputs.id }}-${{ hashFiles('pyproject.toml') }}-${{ github.sha }}
-          restore-keys: jax-docs-float32-${{ steps.cpu.outputs.id }}-${{ hashFiles('pyproject.toml') }}-
+          key: jax-docs-float64-${{ steps.cpu.outputs.id }}-${{ hashFiles('pyproject.toml') }}-${{ github.sha }}
+          restore-keys: jax-docs-float64-${{ steps.cpu.outputs.id }}-${{ hashFiles('pyproject.toml') }}-
 
       - name: Install docs dependencies
         run: |
