@@ -198,9 +198,22 @@ def test_offsets_that_vary_along_y_only_are_refused():
 
 
 def test_off_center_table_cannot_mirror_about_stamp_center():
-    """Fails if reflection would move a source one pixel past the star."""
-    grid = PixelGrid.focal(8, 0.5, Frame(500.0, 6.0, "circumscribed"))
-    grid = replace(grid, center_x=4.0)
+    """Fails if reflection would move a source one pixel past the star.
+
+    A centered stamp is accepted at every rebinned size: 100 to 11 pixels is one
+    where dividing the center by the pixel ratio misses the midpoint by roundoff.
+    """
+    frame = Frame(500.0, 6.0, "circumscribed")
+    centered = OffJAX(
+        np.ones((2, 100, 100)),
+        np.array([[0.0, 0.0], [1.0, 0.0]]),
+        PixelGrid.focal(100, 0.5, frame),
+        True,
+        True,
+        downsample_shape=(11, 11),
+    )
+    assert centered.grid.is_geometric
+    grid = replace(PixelGrid.focal(8, 0.5, frame), center_x=4.0)
     offsets = np.array([[0.0, 0.0], [1.0, 0.0]])
     psfs = np.zeros((2, 8, 8))
     psfs[1, 4, 6] = 1

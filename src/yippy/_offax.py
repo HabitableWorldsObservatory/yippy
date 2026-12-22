@@ -170,8 +170,9 @@ def prepare_offaxis(
         out_grid = replace(
             grid,
             shape=downsample_shape,
-            center_x=(grid.center_x + 0.5) / scale - 0.5,
-            center_y=(grid.center_y + 0.5) / scale - 0.5,
+            # Multiply first, so an exact midpoint stays exact.
+            center_x=(grid.center_x + 0.5) * tx / nx - 0.5,
+            center_y=(grid.center_y + 0.5) * ty / ny - 0.5,
             basis=((grid.step * scale, 0.0), (0.0, grid.step * scale)),
         )
         source = fraction_image(psfs, grid, ("source",), measure)
