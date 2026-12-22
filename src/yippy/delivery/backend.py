@@ -19,7 +19,7 @@ from sinchole.reader import require_read
 from .._blend import OffsetBlend
 from .._jax_funcs import synthesize_psf
 from .._offax import LayoutKind
-from ..interpolation import InterpolationRead, ReadLedger, blend_read
+from ..interpolation import InterpolationRead, blend_read
 from ..sampling import fraction_image
 
 # Construction/query fallbacks allowed for declared complete full rectangles.
@@ -64,7 +64,6 @@ class DeliveryBackend(eqx.Module):
         fallback_reasons: Bit mask of the reasons that sent the product to the blend
             route.
         n_psfs: Number of stored PSFs.
-        product_identity: Manifest digest and plane ID that identify the product.
         type: Backend type tag; ``"sinc"`` for this backend.
     """
 
@@ -83,7 +82,6 @@ class DeliveryBackend(eqx.Module):
     requested: str = eqx.field(static=True)
     fallback_reasons: int = eqx.field(static=True)
     n_psfs: int = eqx.field(static=True)
-    product_identity: str = eqx.field(static=True)
     type: str = eqx.field(static=True, default="sinc")
 
     def __init__(self, delivery, reader, requested, fallback_reasons=0):
@@ -134,7 +132,6 @@ class DeliveryBackend(eqx.Module):
         self.requested = requested
         self.fallback_reasons = fallback_reasons
         self.n_psfs = len(delivery.nodes)
-        self.product_identity = delivery.manifest_sha256 + ":" + delivery.plane["id"]
 
     @property
     def pixel_scale_lod(self):
@@ -213,8 +210,8 @@ class DeliveryBackend(eqx.Module):
             y_lod: Source y position in lambda0/D.
 
         Returns:
-            The interpolation read: the photon-unit image with its acceptance, status,
-            error evidence and ledger.
+            The interpolation read: the photon-unit image with its acceptance, status
+            and reasons.
         """
         xp = array_namespace(x_lod, y_lod)
         query = xp.stack((x_lod, y_lod), axis=-1)
@@ -238,39 +235,19 @@ class DeliveryBackend(eqx.Module):
                 finite,
                 self.fallback_reasons,
                 fallback=self.requested == "auto",
-                target_id="incident_photon_per_pixel:" + self.product_identity,
-                profile_id=f"blend:conversion-{self.conversion}",
             )
         result = self.reader.read_prepared(prepared, jnp.int32(0))
-        ledger = result.ledger
         factor = like(self.conversion, result.intensity)
         converted = InterpolationRead(
             result.intensity * factor,
             result.accepted,
-            result.sampling_ok,
+            result.accepted,
             result.status,
             result.reason_bits,
-            result.bound_available,
-            result.bound_kind,
-            result.abs_error_bound * factor,
             result.empirical_max_abs * factor,
-            ReadLedger(
-                ledger.bound * factor,
-                ledger.evidence,
-                ledger.applicable,
-                ledger.term_ids,
-                "incident_photon_per_pixel:" + self.product_identity,
-                "absolute_max_pixel",
-                ledger.profile_id + f":photon-per-pixel:conversion-{self.conversion}",
-                ledger.bound_kind,
-            ),
             jnp.int32(1),
         )
-        if (
-            self.requested == "auto"
-            and self.blend_nodes is not None
-            and self.reader.policy.mode == "sampling"
-        ):
+        if self.requested == "auto" and self.blend_nodes is not None:
             bits = converted.reason_bits
             eligible = (
                 finite
@@ -296,7 +273,7 @@ class DeliveryBackend(eqx.Module):
                     finite,
                     fallback=True,
                 )
-                # Keep the sinc ledger shape and original refusal reasons.
+                # Keep the original refusal reasons.
                 return eqx.tree_at(
                     lambda r: (
                         r.intensity,

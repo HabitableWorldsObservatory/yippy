@@ -8,11 +8,9 @@ from typing import TYPE_CHECKING
 
 import jax.numpy as jnp
 import numpy as np
-from hwoutils.numerics import eps
 from hwoutils.precision import host_build, like
 from optixstuff.grids import Image
 from optixstuff.performance import (
-    CORE_WINDOW_LOD,
     LEAKAGE_RULES,
     RING_RULE,
     SampledProfile,
@@ -24,8 +22,6 @@ from .logger import logger
 
 if TYPE_CHECKING:
     from ._yip import _YIPData
-    from .coronagraph import Coronagraph
-CORE_STEP_LOD = 0.25
 
 
 def resolve_leakage_rule(leakage_rule, product_type):
@@ -111,49 +107,6 @@ def _iter_xaxis_positions(coro: _YIPData):
             what="unit_to_pixel",
         )
         yield _OffAxisPosition(separation=r, image=planet_image, px=px, py=py)
-
-
-def core_separations(coro: Coronagraph, step_lod: float = CORE_STEP_LOD) -> np.ndarray:
-    """Separations, in lambda/D, at which the PSF is synthesized for the core curves.
-
-    This grid is used only when a caller opts into synthesized PSFs through
-    ``separation_step_lod``. Default curves use the shipped PSFs at their own
-    offsets. The optional uniform grid steps by ``step_lod`` from the smallest
-    non-negative x offset to the
-    largest one whose PSF center still lies in the image
-    (``max_offset_in_image``), less one core window (:data:`CORE_WINDOW_LOD`).
-    Closer to the edge the core is cut off by the image border and the
-    band-limited interpolant wraps light from the opposite border into it,
-    which changes the core throughput by up to 7 percent and the area by up
-    to 11 percent; a synthesized PSF beyond the image is blank. Tabulated
-    offsets beyond the end of the grid keep their own PSFs.
-
-    The tabulated offsets inside that range are added to the grid: yippy
-    mixes the two neighboring PSFs, so the synthesized PSF, and its core, change
-    slope at each offset.
-
-    Args:
-        coro: Loaded public Coronagraph.
-        step_lod: Grid spacing in lambda/D.
-
-    Returns:
-        1-D array of separations in lambda/D.
-    """
-    x_offsets = np.asarray(coro._offaxis_backend.x_offsets, dtype=float)
-    x_offsets = x_offsets[x_offsets >= 0]
-    edge = coro.grid.shape[1] * coro.grid.step / 2 - CORE_WINDOW_LOD
-    s_min = x_offsets.min()
-    s_max = max(min(x_offsets.max(), edge), s_min)
-    # Allow host roundoff at the separation scale when counting and rebuilding
-    # grid steps at the endpoint.
-    endpoint_roundoff = 4 * eps(x_offsets.dtype) * s_max
-    n_steps = int(np.floor((s_max - s_min + endpoint_roundoff) / step_lod))
-    grid = s_min + step_lod * np.arange(n_steps + 1)
-    if s_max - grid[-1] > endpoint_roundoff:
-        grid = np.append(grid, s_max)
-    # The synthesized PSF changes slope at every tabulated offset, so the
-    # offsets themselves are knots.
-    return np.union1d(grid, x_offsets[x_offsets <= s_max])
 
 
 def stellar_intensity_curves(

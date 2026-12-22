@@ -7,7 +7,6 @@ import shutil
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
-from types import SimpleNamespace
 
 import equinox as eqx
 import jax
@@ -77,11 +76,6 @@ def test_unmarked_blend_and_auto(tmp_path):
     assert not auto.source_psfs(None, np.nan, 0.0).valid[0]
     with pytest.raises(ValueError, match="versioned"):
         package.prepare(interpolation="sinc")
-    with pytest.raises(ValueError, match="Bounded policies require sinc"):
-        package.prepare(
-            interpolation="blend",
-            sinc_options=SincOptions(policy=SimpleNamespace(mode="bounded")),
-        )
 
 
 @pytest.mark.parametrize("defect", ["schema", "hash", "header", "duplicate", "hole"])
@@ -203,10 +197,6 @@ def test_reads_units_refusals(admitted):
     )
     np.testing.assert_allclose(actual.intensity, direct.intensity * 0.25**2, atol=1e-18)
     assert actual.selected_backend == 1
-    assert actual.ledger.target_id.endswith(
-        ":" + admitted.interpolation_info.product_id
-    )
-    assert actual.ledger.target_id.startswith("incident_photon_per_pixel:")
     # Replacing leaves here tests the conversion operator only. Public reuse
     # requires fresh admission and evidence for changed samples.
     signed_backend = eqx.tree_at(
@@ -382,9 +372,7 @@ def test_quadrant_precedence(tmp_path, defect):
         with pytest.raises(sc.AdmissionRefused) as caught:
             route_interpolation(tmp_path, "auto", None, None)
         assert caught.value.reason_bits & int(expected[defect])
-        assert not caught.value.reason_bits & int(
-            Reason.PRECISION_UNAVAILABLE | Reason.FALLBACK_USED
-        )
+        assert not caught.value.reason_bits & int(Reason.FALLBACK_USED)
     with pytest.raises(ValueError, match="midpoint-aware"):
         route_interpolation(tmp_path, "blend", None, None)
 
@@ -406,8 +394,8 @@ def test_independent_checks(admitted, tmp_path):
     )
 
 
-def test_auto_fallback_and_bounded(tmp_path):
-    """Fails if auto ignores its allowlist, mixes branches or evades a budget."""
+def test_auto_fallback(tmp_path):
+    """Fails if auto ignores its allowlist or mixes branches."""
     m = write_delivery(tmp_path, full=True)
     _, backend, info = route_interpolation(tmp_path, "auto", None, None)
     assert info.effective == "sinc"
@@ -428,17 +416,6 @@ def test_auto_fallback_and_bounded(tmp_path):
     assert fallback.create_psf_with_info(0.0, 0.0).status == Status.FALLBACK
     with pytest.raises(sc.AdmissionRefused):
         route_interpolation(tmp_path, "sinc", None, None)
-    m["support_extent_D"] = [1.0, 1.0]
-    save_manifest(tmp_path, m)
-    _, bounded, _ = route_interpolation(
-        tmp_path,
-        "auto",
-        SincOptions(policy=sc.ReadPolicy("bounded", jnp.asarray(1e-5))),
-        None,
-    )
-    result = bounded.create_psf_with_info(0.2, 0.0)
-    assert not result.accepted
-    assert result.selected_backend == 1
 
 
 def test_auto_and_explicit_sinc_admit_in_float64(tmp_path, precision):
@@ -636,21 +613,6 @@ def test_prefiltered_scene_uses_coefficient_renderer(tmp_path):
     lit = replace(scene, data=flux.at[0, 0].set(1.0))
     assert not model.render_scene(lit, None, grid=model.grid).valid
 
-    bounded = (
-        open_yip(tmp_path)
-        .prepare(
-            interpolation="sinc",
-            sinc_options=SincOptions(policy=sc.ReadPolicy("bounded", jnp.asarray(1.0))),
-        )
-        .with_scene_operator()
-    )
-    assert isinstance(bounded.operators[0], sc.SceneRenderer)
-    dark = replace(scene, data=jnp.zeros_like(flux))
-    result = bounded.render_scene(dark, None, grid=bounded.grid)
-    assert result.valid
-    np.testing.assert_array_equal(result.image.data, 0.0)
-    assert not bounded.render_scene(scene, None, grid=bounded.grid).valid
-
 
 @pytest.mark.slow
 def test_public_delivery(tmp_path):
@@ -714,20 +676,6 @@ def test_public_delivery(tmp_path):
                 )
             )
             <= 1e-5 * peak
-        )
-
-
-def test_bounded_legacy_refuses(tmp_path):
-    """A bounded request cannot construct an unbounded legacy fallback."""
-    legacy = write_synthetic_yip(
-        tmp_path / "legacy", npix=4, max_offset_lod=1.0, offset_step_lod=0.5
-    )
-    with pytest.raises(ValueError, match=r"[Bb]ounded"):
-        open_yip(legacy.path).prepare(
-            interpolation="auto",
-            sinc_options=SincOptions(
-                policy=sc.ReadPolicy("bounded", jnp.asarray(1e-20))
-            ),
         )
 
 
@@ -1000,15 +948,18 @@ def test_spatial_cross_frame_aperture():
     assert abs(float(integrate(0.25 / 0.4)) / expected - 1) > 0.1
 
 
-@pytest.mark.parametrize("budget", [1e-5, 1e-6])
-def test_policy_cache_generation(admitted, budget):
-    """Bounded policies identify generated cubes and reloaded performance separately."""
+def test_domain_cache_generation(admitted):
+    """A reader's domain identifies generated cubes and reloaded performance.
+
+    The domain holds the reader's own safe position and none of the cube's.
+    """
     host = _YIPData(admitted.package, interpolation="sinc")
     changed = copy.copy(host)
+    x, y = host.offax.reader._safe_position
     changed.offax = eqx.tree_at(
-        lambda b: b.reader.policy,
+        lambda b: b.reader.domain,
         host.offax,
-        sc.ReadPolicy("bounded", jnp.asarray(budget)),
+        sc.Domain("box", "closed", [[x, y], [x + 1e-9, y + 1e-9]], [0, 0]),
     )
     assert changed._datacube_cache_path != host._datacube_cache_path
     assert changed._perf_filename() != host._perf_filename()

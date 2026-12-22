@@ -12,7 +12,7 @@ from sinchole.evidence import (
     Receipt,
     reason_names,
 )
-from sinchole.reader import ReadPolicy, make_reader
+from sinchole.reader import make_reader
 
 from yippy._version import __version__
 
@@ -51,8 +51,6 @@ def route_interpolation(path, requested, options, downsample_shape, *, package=N
         options = SincOptions()
     if not isinstance(options, SincOptions):
         raise TypeError("sinc_options must be SincOptions")
-    if is_blend and options.policy is not None and options.policy.mode == "bounded":
-        raise ValueError("Bounded policies require sinc; blend has no error bound")
     manifest = package._manifest if package else detect_delivery(path)
     if manifest is not None and is_blend and manifest["layout"] == "quadrant_rectangle":
         raise ValueError(
@@ -78,10 +76,6 @@ def route_interpolation(path, requested, options, downsample_shape, *, package=N
                 "sinc requires a versioned sinc-delivery.json; "
                 "unmarked legacy packages are unsupported"
             )
-        if options.policy is not None and options.policy.mode == "bounded":
-            raise ValueError(
-                "Bounded policies require sinc; legacy blend has no error bound"
-            )
         return (
             None,
             None,
@@ -105,8 +99,6 @@ def route_interpolation(path, requested, options, downsample_shape, *, package=N
         )
 
     def blend_result(reasons=(), bits=0):
-        if options.policy is not None and options.policy.mode == "bounded":
-            raise ValueError("Bounded policies require sinc; blend has no error bound")
         if manifest["layout"] == "quadrant_rectangle":
             raise ValueError("Quadrant deliveries cannot fall back to blend")
         return (
@@ -118,11 +110,7 @@ def route_interpolation(path, requested, options, downsample_shape, *, package=N
     if is_blend:
         return blend_result()
     if delivery.missing_metadata:
-        if (
-            requested != "auto"
-            or manifest["layout"] == "quadrant_rectangle"
-            or (options.policy is not None and options.policy.mode != "sampling")
-        ):
+        if requested != "auto" or manifest["layout"] == "quadrant_rectangle":
             raise AdmissionRefused(
                 Admission(None, Receipt(), int(Reason.METADATA_MISSING))
             )
@@ -134,11 +122,7 @@ def route_interpolation(path, requested, options, downsample_shape, *, package=N
             profile=delivery_profile(delivery, options),
         )
     except MemoryLimit:
-        if (
-            requested != "auto"
-            or manifest["layout"] == "quadrant_rectangle"
-            or (options.policy is not None and options.policy.mode != "sampling")
-        ):
+        if requested != "auto" or manifest["layout"] == "quadrant_rectangle":
             raise
         return blend_result(("MEMORY_LIMIT",), int(Reason.MEMORY_LIMIT))
     admission, domain, memory = admit_delivery(delivery, options)
@@ -147,19 +131,14 @@ def route_interpolation(path, requested, options, downsample_shape, *, package=N
         if (
             requested != "auto"
             or manifest["layout"] == "quadrant_rectangle"
-            or (options.policy is not None and options.policy.mode != "sampling")
             or admission.reason_bits & ~_FALLBACK_MASK
         ):
             admission.require()
         return blend_result(reason_names(admission.reason_bits), admission.reason_bits)
-    policy = options.policy or ReadPolicy()
-    if policy.mode == "bounded":
-        policy = ReadPolicy("bounded", policy.max_abs_error / delivery.conversion)
     reader = make_reader(
         admission.require(),
         domain,
         profile=delivery_profile(delivery, options),
-        policy=policy,
         memory=memory,
     )
     return (
@@ -170,12 +149,12 @@ def route_interpolation(path, requested, options, downsample_shape, *, package=N
 
 
 def cache_interpolation_identity(info, backend):
-    """Bind routing, declarations, policy and dynamic reader receipt to caches.
+    """Bind routing, declarations and dynamic reader receipt to caches.
 
     Args:
         info: Routing information of the product.
-        backend: Off-axis backend; a delivery backend with a reader adds its policy,
-            domain, profile and receipt.
+        backend: Off-axis backend; a delivery backend with a reader adds its domain,
+            profile and receipt.
 
     Returns:
         Dictionary of the values that identify the interpolation route in a cache key.
@@ -188,7 +167,6 @@ def cache_interpolation_identity(info, backend):
     if isinstance(backend, DeliveryBackend) and backend.reader is not None:
         reader = backend.reader
         identity["sinchole_version"] = sinchole.__version__
-        identity["policy"] = (reader.policy.mode, float(reader.policy.max_abs_error))
         identity["domain"] = (
             reader.domain.kind,
             reader.domain.boundary,
@@ -203,13 +181,9 @@ def cache_interpolation_identity(info, backend):
 def _options_identity(options):
     """Canonicalize every requested option even when admission cannot run."""
     domain = options.domain
-    policy = options.policy
     identity = {
         "product_id": options.product_id,
         "taps": options.taps,
-        "policy": ("sampling", None)
-        if policy is None or policy.mode == "sampling"
-        else (policy.mode, float(policy.max_abs_error)),
         "domain": None
         if domain is None
         else (

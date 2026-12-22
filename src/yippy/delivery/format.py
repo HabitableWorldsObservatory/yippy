@@ -514,7 +514,7 @@ def load_delivery(root, manifest, options, *, package=None):
         raise ValueError("Photon conversion must be positive and known")
     if manifest["normalization"]["kind"] == "incident_photon" and conversion != 1:
         raise ValueError("Incident photon normalization requires photon_conversion=1")
-    # The status ledger and error policy are expressed in fractions per pixel.
+    # The read diagnostics are expressed in fractions per pixel.
     if measure == Measure.density("grid"):
         conversion *= grid.cell_area("grid")
     if not np.isfinite(conversion) or conversion <= 0:

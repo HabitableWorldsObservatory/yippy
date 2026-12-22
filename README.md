@@ -416,8 +416,7 @@ Unmarked packages retain their numerical and cache behavior. `auto` records its
 construction decision in the frozen `interpolation_info` record. It can use
 blend for supported sampling refusals on full signed grids. Quadrant deliveries
 require validated reflection evidence and midpoint detector geometry; they have
-no blend fallback. Explicit `blend` rejects these deliveries. A bounded policy
-never constructs a blend backend, including for unmarked packages.
+no blend fallback. Explicit `blend` rejects these deliveries.
 
 For `sinc-delivery-0.1`, FITS `PIXSCALE` with an empty or absent comment uses
 the schema unit, lambda0/D per pixel, and is compared numerically with the
@@ -445,19 +444,18 @@ frames through angular coordinates. `grid=None` retains the native pixel grid
 for the interpolated image. For a multiband instrument, select the imaging
 model with `multi.coronagraph_at(wavelength_nm)`.
 
-`SincOptions` accepts `sinchole` domain, memory and policy objects, plus an
+`SincOptions` accepts `sinchole` domain and memory objects, plus an
 optional prefilter `taps` count (5 to 10). By default `sinchole` selects its
 7-tap prefilter for sampling ratios up to 0.64 and the raw kernel up to 0.76.
 Prefilter tone-error estimates are not certified image-error bounds.
 yippy retains raw training samples for performance diagnostics and includes
 them in the prefiltered memory budget. Domain overrides
-can only restrict the declared served geometry. Policy error budgets use photon
-fractions per pixel. The default memory budget is computed from the actual
+can only restrict the declared served geometry. The default memory budget is computed from the actual
 native cube size using the `sinchole` admission and 1024-output estimates, one-query
 chunks and 256-pixel tiles. It excludes compiler workspace and caller-owned
 arrays; larger batches need an explicit budget. Cube caches preserve per-query
 status and backend selections in an integrity-checked sidecar. Every opt-in
-cache identity retains the requested domain, policy and canonical options,
+cache identity retains the requested domain and canonical options,
 including when construction binds blend.
 
 The `interpolation` selector accepts `blend` (default), `auto`, and `sinc`.

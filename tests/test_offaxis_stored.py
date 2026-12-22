@@ -84,6 +84,16 @@ CASES = {
     ),
     "quarter_mean": ("quarter", {"sample_kind": "mean"}),
 }
+# The device class keeps the arrays that its reads need.
+DEVICE_LEAVES = (
+    "flat_psfs",
+    "flat_offsets",
+    "x_offsets",
+    "y_offsets",
+    "offset_to_flat_idx",
+    "kx",
+    "ky",
+)
 LAYOUT_KINDS = ("1d", "2dq", "2df")
 
 
@@ -123,7 +133,7 @@ def _leaves(case, positions):
     out["host.layout"] = np.asarray(LAYOUT_KINDS.index(host.type))
     out["host.n_psfs"] = np.asarray(host.n_psfs)
     backend = _build(OffJAX, layout, **options)
-    for key in (*HOST_LEAVES, "kx", "ky"):
+    for key in DEVICE_LEAVES:
         out[f"jax.{key}"] = np.asarray(getattr(backend, key))
     out["jax.layout"] = np.asarray(LAYOUT_KINDS.index(backend.type))
     out["jax.n_psfs"] = np.asarray(backend.n_psfs)

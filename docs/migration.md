@@ -102,8 +102,8 @@ The engine submodules, including `sinchole.viz`, live there too. The old
 nested package has been removed. Keep using `yippy.SincOptions`,
 `open_yip`, and the `yippy-sinc` command for coronagraph deliveries.
 
-For a ledger of unknown errors compare `Ledger.evidence` with zero.
-Use `reader.stencil(query)` for the signed indices and weights of one read.
+No read has an error bound, so the ledger, the bound fields and
+`SincOptions.policy` are gone. Use `reader.stencil(query)` for the signed indices and weights of one read.
 JAX queries now use all the supplied coordinate bits at a boundary. A
 float64 point just outside the domain can therefore be refused where
 rounding it to float32 used to admit it.

@@ -79,10 +79,6 @@ class OffJAX(OffAx, eqx.Module):
         flat_y_offsets: JAX array of y coordinates of the stored PSFs.
         x_offsets: Sorted unique x coordinates of the stored PSFs.
         y_offsets: Sorted unique y coordinates of the stored PSFs.
-        x_inds: X grid index for each stored PSF.
-        y_inds: Y grid index for each stored PSF.
-        x_range: Minimum and maximum x coordinates.
-        y_range: Minimum and maximum y coordinates.
         offset_to_flat_idx: Map from grid indices (x, y) to stored PSF index.
         x_symmetric: Whether reads reflect across x = 0.
         y_symmetric: Whether reads reflect across y = 0.
@@ -104,10 +100,6 @@ class OffJAX(OffAx, eqx.Module):
     flat_y_offsets: jax.Array
     x_offsets: jax.Array
     y_offsets: jax.Array
-    x_inds: jax.Array
-    y_inds: jax.Array
-    x_range: jax.Array
-    y_range: jax.Array
     offset_to_flat_idx: jax.Array
     x_symmetric: bool = eqx.field(static=True)
     y_symmetric: bool = eqx.field(static=True)
@@ -207,10 +199,6 @@ class OffJAX(OffAx, eqx.Module):
             nodes, record.layout, record.flat_psfs, record.grid, sky
         )
         self.flat_offsets = device_put(jnp.asarray(flat_offsets, dtype))
-        self.x_inds = device_put(jnp.asarray(record.x_inds, jnp.int32))
-        self.y_inds = device_put(jnp.asarray(record.y_inds, jnp.int32))
-        self.x_range = device_put(jnp.asarray(record.x_range, dtype))
-        self.y_range = device_put(jnp.asarray(record.y_range, dtype))
 
     def _coordinate_dtype(self, x, y):
         return jnp.result_type(self.flat_psfs, *jax.tree.leaves((x, y)))
