@@ -43,6 +43,7 @@ from optixstuff.grids import (
 from optixstuff.performance import RING_RULE, PerformanceCurves, SampledProfile
 from optixstuff.pupil import SimplePupil
 from optixstuff.spectral import Band, same_wavelength
+from optixstuff.status import OUT_OF_CALIBRATION_DOMAIN
 
 from ._jax_funcs import blend_pad
 from ._stellar_intens import bounded_stellar_pchip, stellar_knot_index
@@ -533,6 +534,17 @@ class Coronagraph(AbstractTableCoronagraph):
             raise TypeError("stellar_diameter_lod must be floats in lambda/D")
         axis = self._stellar_ln_interp.x
         diameter = jnp.asarray(stellar_diameter_lod, dtype=axis.dtype)
+        inside = (diameter >= axis[0]) & (diameter <= axis[-1])
+        status = jnp.where(jnp.all(inside), 0, OUT_OF_CALIBRATION_DOMAIN)
+        message = (
+            "stellar diameter outside the tabulated range; "
+            "use a YIP covering the requested diameter in lambda/D"
+        )
+        # An Image has no status field. Consume the word before interpolation.
+        if is_traced(status):
+            diameter = eqx.error_if(diameter, status != 0, message)
+        elif int(status):
+            raise ValueError(message)
         knot = stellar_knot_index(axis, diameter, jnp)
         at_knot = (diameter == axis[knot])[..., None, None]
         samples = self._stellar_samples
@@ -572,7 +584,8 @@ class Coronagraph(AbstractTableCoronagraph):
 
         Args:
             wavelength_nm: Wavelength in nm. This product returns its fixed table.
-            stellar_diameter_lod: Angular diameter of the star in lambda/D.
+            stellar_diameter_lod: Angular diameter of the star in lambda/D,
+                within the closed interval of tabulated diameters.
             grid: Grid the Image is returned on; None keeps the native samples.
             shift_pix: Optional (columns, rows) displacement of the image on
                 ``grid`` in pixels; may be traced. Needs ``grid``.

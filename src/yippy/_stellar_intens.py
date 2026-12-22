@@ -3,6 +3,7 @@
 import astropy.units as u
 import numpy as np
 from astropy.units import Quantity
+from hwoutils.leaves import require_range
 from hwoutils.precision import float_dtype
 from lod_unit import lod
 from optixstuff.grids import Frame, Image
@@ -143,6 +144,7 @@ class StellarIntens:
             )
         axis = self.ln_interp.x
         diameter = np.asarray(stellar_diam.value, dtype=axis.dtype)
+        require_range("stellar diameter in lambda/D", diameter, axis[0], axis[-1])
         knot = stellar_knot_index(axis, diameter, np)
         at_knot = (diameter == axis[knot])[..., None, None]
         data = np.exp(self.ln_interp(diameter))
@@ -151,6 +153,4 @@ class StellarIntens:
                 self.linear_interp, diameter, self.spline_samples, knot, np
             )
             data = np.where(self.zero_pixels, linear, data)
-            outside = (diameter < axis[0]) | (diameter > axis[-1])
-            at_knot = at_knot | (outside[..., None, None] & self.zero_pixels)
         return np.where(at_knot, self.spline_samples[knot], data)

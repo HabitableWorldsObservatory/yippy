@@ -48,6 +48,10 @@ sampled about twice as finely as it needs to be.
 
 ## How yippy reads the map
 
+Use a package whose diameter samples bracket your star in lambda/D. Both
+endpoints are accepted. A diameter outside this interval raises an error,
+including in a compiled read. A batch must contain only supported diameters.
+
 A detector pixel integrates the intensity over its footprint. `stellar_map` with
 a `grid` therefore returns, for every pixel, the **integral of a reconstruction
 of the samples over the pixel footprint**, at every pitch, including the native

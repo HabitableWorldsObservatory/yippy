@@ -1,5 +1,6 @@
 """Check zero-valued stellar samples and the positive-only interpolation path."""
 
+import equinox as eqx
 import jax
 import numpy as np
 import pytest
@@ -144,36 +145,22 @@ def test_smallest_normal_stellar_sample_uses_log_spline(three_knot_coro):
     np.testing.assert_allclose([host, actual], expected, rtol=1e-5, atol=0)
 
 
-@pytest.mark.float32_only(reason="Exercises float32 overflow in the neighboring pixel")
-def test_reverse_mode_ignores_overflow_in_adjacent_stellar_pixel(three_knot_coro):
-    """The clamped masked pixel has zero derivative even beside an infinite one."""
-    coro = three_knot_coro
-    assert np.isposinf(coro.stellar_map(None, 1.0).data[0, 1])
-    grad = jax.jit(jax.grad(lambda d: coro.stellar_map(None, d).data[0, 0]))
-    assert grad(np.float32(1.0)) == 0
+@pytest.mark.parametrize("backend", ["scipy", "jax", "compiled"])
+def test_stellar_map_refuses_extrapolation(zero_coro, backend):
+    """Fails if positive pixels extrapolate or zero pixels clamp out of range."""
+    diameters = np.array([0.1, 0.45])
 
+    def read(d):
+        return zero_coro.stellar_map(None, d).data
 
-@pytest.mark.parametrize("backend", ["scipy", "jax"])
-def test_masked_stellar_pixels_are_constant_outside_knots(zero_coro, backend):
-    """Both ends stay nonnegative and constant for pixels with a zero knot."""
-    diameters = np.array([-0.02, -0.01, 0.0, 0.1, 0.45, 2.0])
-    if backend == "scipy":
-        host = zero_coro._host.stellar_intens
-        pixels = host._evaluate_array(diameters * lod)[:, 0, :4]
-    else:
-
-        def read(diameter):
-            return zero_coro.stellar_map(None, diameter).integrated().data[..., 0, :4]
-
-        pixels = np.asarray(jax.jit(read)(diameters))
-        gradients = np.asarray(jax.vmap(jax.jacfwd(read))(diameters))
-        assert np.all(np.isfinite(gradients))
-        np.testing.assert_array_equal(gradients[[0, 1, 4, 5], :3], 0)
-    assert np.all(pixels[:, :3] >= 0)
-    np.testing.assert_array_equal(pixels[[0, 1, 4, 5], :3], pixels[[2, 2, 3, 3], :3])
-    # The positive control pixel still extrapolates.
-    assert pixels[0, 3] < pixels[2, 3]
-    assert pixels[5, 3] > pixels[3, 3]
+    error = eqx.EquinoxRuntimeError if backend == "compiled" else ValueError
+    with pytest.raises(error, match="diameter"):
+        if backend == "scipy":
+            zero_coro._host.stellar_intens(diameters * lod)
+        elif backend == "compiled":
+            eqx.filter_jit(read)(diameters).block_until_ready()
+        else:
+            read(diameters)
 
 
 def test_final_knot_keeps_a_small_positive_sample_exact(tmp_path, precision):

@@ -184,11 +184,11 @@ def stellar_intensity_curves(
     # The profile's radii are a static host axis, in float64 at any precision.
     nodes = np.asarray(radii, dtype=np.float64) * grid.step
     diameter = like(stellar_diameter_lod, knots)
-    valid = (diameter >= 0) & (diameter <= knots[-1])
+    valid = (diameter >= knots[0]) & (diameter <= knots[-1])
+    # The profile returns NaN for invalid queries. Only ask the map for
+    # supported diameters, including when the query itself is NaN.
     image = (
-        backend.stellar_map(
-            None, jnp.clip(diameter, like(0, diameter), knots[-1]), grid=None
-        )
+        backend.stellar_map(None, jnp.where(valid, diameter, knots[0]), grid=None)
         .integrated()
         .data
     )
