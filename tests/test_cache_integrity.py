@@ -6,17 +6,14 @@ directory, which cannot share cache entries with it (cold). The two must agree
 to the precision of the stored table, and a cache entry written under different
 settings must never be reused.
 
-Performance tables preserve float64 values through FITS storage. Independent
-calculations still start with the active JAX dtype, which defaults to float32;
-``RTOL = 1e-6`` allows kernel roundoff across cold calculations while staying
+Performance tables preserve float64 values through FITS storage. The relative
+tolerance of 1e-12 allows rounding across cold calculations while staying
 below the physical differences guarded here (1e-3 to 1e-1). The storage
 round-trip itself is checked for exact equality.
 """
 
 import json
 import os
-import subprocess
-import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -40,7 +37,7 @@ from yippy._util import (
 )
 from yippy._yip import _YIPData
 
-RTOL = 1e-6
+RTOL = 1e-12
 SEPS = np.array([1.5, 3.0, 4.25])
 
 
@@ -49,14 +46,8 @@ def test_circular_centres_have_distinct_complete_cache_records(
 ):
     """Fails if centre is lost, cache entries alias, or old schemas are reused.
 
-    Also fails if an entry stores the tables at the working precision: a
-    float32 process would then fit the loaded record from float32-rounded
-    samples, so its fits differ from those of the fresh record.
-
-    Truth: the fresh record is the float64 build cast once to the working
-    precision, and so is a record loaded from its entry. Basis: exact, every
-    leaf (tables, fits, diameter basis) and every static field bitwise, in both
-    precisions; a warm load is forbidden from recomputing either estimand.
+    Every leaf (tables, fits, diameter basis) and static field must agree
+    bitwise with the fresh float64 build. A warm load must reuse both fits.
     """
     from astropy.io import fits
 
@@ -484,41 +475,6 @@ def test_downsampled_resolution_does_not_alias(tmp_path):
     cold = _YIPData(open_yip(_yip(tmp_path, "cold")), downsample_shape=(32, 32))
     assert native._perf_filename() != warm._perf_filename()
     _assert_same_metrics(warm, cold)
-
-
-@pytest.mark.float32_only(reason="Starts with the float32 cache entry")
-def test_float64_process_uses_separate_entries(tmp_path):
-    """A float64 process neither reads nor overwrites the float32 entry."""
-    path = _yip(tmp_path, "yip")
-    f32 = _YIPData(open_yip(path))
-    f32_file = f32._perf_dir / f32._perf_filename()
-    f32_bytes = f32_file.read_bytes()
-    script = (
-        "import json, logging, sys\n"
-        "logging.disable(logging.CRITICAL)\n"
-        "import jax\n"
-        "import numpy as np\n"
-        "from yippy._yip import _YIPData\n"
-        "from yippy import open_yip\n"
-        "with jax.enable_x64():\n"
-        "    c = _YIPData(open_yip(sys.argv[1]))\n"
-        "    seps = np.array([float(a) for a in sys.argv[2:]])\n"
-        "    print(json.dumps({'name': c._perf_filename(),"
-        " 'thr': [float(v) for v in c.performance.evaluate('throughput', seps)]}))\n"
-    )
-    out = subprocess.run(
-        [sys.executable, "-c", script, str(path), *map(str, SEPS)],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    result = json.loads(out.stdout.strip().splitlines()[-1])
-    assert result["name"] != f32_file.name
-    assert (f32._perf_dir / result["name"]).exists()
-    assert f32_file.read_bytes() == f32_bytes
-    assert_allclose(
-        result["thr"], f32.performance.evaluate("throughput", SEPS), rtol=1e-5
-    )
 
 
 # ---------------------------------------------------------------------------

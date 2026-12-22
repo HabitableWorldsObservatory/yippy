@@ -78,10 +78,6 @@ def test_datacube_cache_does_not_reuse_pre_rebinning_schema(coro):
 
     host = _YIPData(coro.package)
     current = host._datacube_cache_path
-    parts = current.name.split("_")
-    dtype_tag = next(part for part in parts if part in ("f32", "f64"))
-    old = (
-        f"psf_datacube_quarter_{dtype_tag}_{host.npixels}px_"
-        f"{host.package.source.digest}.npy"
-    )
+    assert "f64" in current.name.split("_")
+    old = f"psf_datacube_quarter_f64_{host.npixels}px_{host.package.source.digest}.npy"
     assert current.name != old

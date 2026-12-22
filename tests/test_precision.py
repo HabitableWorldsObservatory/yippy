@@ -1,4 +1,4 @@
-"""Check stored and evaluated dtypes and cache keys in each precision lane."""
+"""Check stored and evaluated dtypes and cache keys in float64."""
 
 import jax.numpy as jnp
 import numpy as np
@@ -7,18 +7,17 @@ from yippy._yip import _YIPData
 from yippy.performance import stellar_intensity_curves
 
 
-def test_datacube_cache_path_is_dtype_keyed(coro, precision):
-    """The datacube cache name records the lane dtype, shape and source digest."""
+def test_datacube_cache_path_is_dtype_keyed(coro):
+    """The datacube cache name records the float64 dtype, shape and source digest."""
     host = _YIPData(coro.package)
     p = host._datacube_cache_path
-    tag = f"f{precision.itemsize * 8}"
-    assert p.name.startswith(f"psf_datacube_quarter_{tag}_{coro.grid.shape[0]}px_")
+    assert p.name.startswith(f"psf_datacube_quarter_f64_{coro.grid.shape[0]}px_")
     assert p.suffix == ".npy"
     assert p.parent == host._cache_dir
 
 
-def test_eqx_arrays_match_lane_dtype(eqx_coro, precision):
-    """Stored arrays and forward evaluations use the lane dtype."""
+def test_eqx_arrays_match_float64(eqx_coro, precision):
+    """Stored arrays and forward evaluations use the float64 dtype."""
     assert np.dtype(eqx_coro.sky_trans.data.dtype) == precision, "sky_trans"
     assert (
         np.dtype(eqx_coro.stellar_map(None, 0.0, grid=None).data.dtype) == precision

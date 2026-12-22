@@ -41,7 +41,6 @@ def _yippy_sinc(tmp_path_factory):
         "yippy_2d",
         pytest.param(
             "yippy_sinc",
-            marks=pytest.mark.float64_only(reason="YIP sinc construction requires x64"),
         ),
     ],
 )

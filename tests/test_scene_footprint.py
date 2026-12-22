@@ -113,13 +113,11 @@ def test_render_applies_the_same_dark_rule_to_uncovered_native_cells(
     render = eqx.filter_jit(model.render_scene)
     tiny = np.finfo(np.float32).tiny
     subnormal = np.nextafter(tiny, np.float32(0))
-    # A binary64 value just below the cutoff is dark, but a binary32 scene
-    # stores it as the cutoff itself, which is lit.
+    # The adjacent binary64 value below the cutoff is dark.
     just_below = np.nextafter(float(tiny), 0.0)
-    lit_below = np.dtype(precision) == np.float32
     for sample, valid in (
         (subnormal, True),
-        (just_below, not lit_below),
+        (just_below, True),
         (tiny, False),
     ):
         flux = np.zeros(source.shape, dtype=precision)

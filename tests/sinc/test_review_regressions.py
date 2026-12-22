@@ -236,7 +236,6 @@ floor_modes = (
 )
 
 
-@pytest.mark.float64_only(reason="Float64 floor boundaries and subnormal bit patterns")
 @given(seed=st.integers(min_value=0, max_value=2**32 - 1))
 def test_supported_range_floor_fraction_property(seed):
     """Fails if supported scales or edge neighbours select an inexact floor."""
@@ -270,9 +269,6 @@ def test_supported_range_floor_fraction_property(seed):
         np.testing.assert_array_equal(fn(*args), expected)
 
 
-@pytest.mark.float64_only(
-    reason="Float64 stencil weights against the independent oracle"
-)
 @pytest.mark.parametrize("quadrant", [False, True])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_independent_reference_random_and_edges(quadrant, dtype):
@@ -309,9 +305,6 @@ def test_independent_reference_random_and_edges(quadrant, dtype):
         )
 
 
-@pytest.mark.float64_only(
-    reason="Float64 stencil weights against the independent oracle"
-)
 def test_independent_reference_detects_one_tap_shift(full_delivery, full_reader):
     """Fails if the analytic query cannot distinguish a one-tap y shift."""
     from .reference_reader import reference_read

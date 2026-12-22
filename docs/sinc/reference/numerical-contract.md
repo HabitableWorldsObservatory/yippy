@@ -90,7 +90,7 @@ binary64, and the C `fmod`
 remainder $r=\operatorname{fmod}(d,h)$, which takes the sign of $d$ and is
 exact in binary floating point, determines the floor of the exact real quotient: $n=\operatorname{round}((d-r)/h)$,
 minus one when $r\ne0$ and $d<0$. JAX queries select taps on a common
-binary32 coordinate grid in both lanes. The weights use the local phase at
+binary32 coordinate grid. The weights use the local phase at
 the reader's working precision. See {doc}`stencil-floor` for the edge cases.
 
 ## Supported numeric range
@@ -257,11 +257,11 @@ NumPy queries the reader checks permission, selects taps and subtracts the
 lattice origin before narrowing. Pass translated coordinates in this form
 when their separation is smaller than one binary32 spacing at the origin.
 JAX arrays, including arguments to `jit`, use a common binary32 grid for
-permission and tap selection in both lanes. Weights and contractions use
+permission and tap selection. Weights and contractions use
 the precision selected at reader construction.
 
 Product declarations keep wavelength, support extent, and photon conversion
-arrays in host float64 in both lanes. If a PyTree update replaces one of
+arrays in host float64. If a PyTree update replaces one of
 these arrays with a narrower floating dtype, raw and prefiltered reader
 construction raises `hwoutils.precision.PrecisionError` and names the field.
 An integer array, complex array, or non-array in one of these fields is a
@@ -272,8 +272,8 @@ Each coefficient chunk is checked before rounding once into storage.
 An overflow or an underflow to zero raises `ValueError` during
 construction. An explicit
 `accumulate="float64"` scene request requires a float64 reader and raises
-`hwoutils.PrecisionError` when unavailable. The default uses float64 with a
-float64 reader and storage precision with a float32 reader.
+`hwoutils.PrecisionError` when unavailable. With a float64 reader, the default accumulation uses
+float64 even for float32 storage.
 
 Adapters that converted float32 coordinates to float64 angular units pass
 `offset_original_dtype=jnp.float32`. The four-ULP coordinate allowance then

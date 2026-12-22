@@ -481,20 +481,19 @@ def disc_ring_leakage(grid, image, rule, separations, n_angles=256):
     below 2 ppm across all fourteen diameters. The 128-to-256 change reaches
     0.274 percent; 256 and 512 agree within 1.74 ppm.
     """
-    with jax.enable_x64():
-        phi = np.arange(n_angles) * (2 * np.pi / n_angles)
-        radius_pix = rule.radius_lod / grid.step
-        radii = separations[:, None]
-        pixels = grid.unit_to_pixel(radii * np.cos(phi), radii * np.sin(phi))
-        centers = jnp.stack((pixels.y, pixels.x), axis=-1).reshape(-1, 2)
-        fluxes = _aperture_sums(
-            jnp.asarray(image, dtype=jnp.float64),
-            centers,
-            radius_pix,
-            grid.step,
-            int(np.ceil(radius_pix)) + 1,
-        )
-        return np.asarray(fluxes).reshape(len(separations), n_angles).mean(axis=1)
+    phi = np.arange(n_angles) * (2 * np.pi / n_angles)
+    radius_pix = rule.radius_lod / grid.step
+    radii = separations[:, None]
+    pixels = grid.unit_to_pixel(radii * np.cos(phi), radii * np.sin(phi))
+    centers = jnp.stack((pixels.y, pixels.x), axis=-1).reshape(-1, 2)
+    fluxes = _aperture_sums(
+        jnp.asarray(image, dtype=jnp.float64),
+        centers,
+        radius_pix,
+        grid.step,
+        int(np.ceil(radius_pix)) + 1,
+    )
+    return np.asarray(fluxes).reshape(len(separations), n_angles).mean(axis=1)
 
 
 def record_vs_ring(coro, record, diameter_lod):

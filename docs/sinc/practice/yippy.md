@@ -26,7 +26,7 @@ order, and the close fills in the answers.
 :::
 
 :::{note}
-Sinc readers work in both JAX precision modes. Enable JAX 64-bit mode
+Enable JAX 64-bit mode
 before construction to select binary64 reads. An explicit
 `SceneRenderer(..., accumulate="float64")` request requires a float64
 reader and an x64-enabled process.

@@ -323,8 +323,7 @@ print(cache_dir())
 
 ## Precision and execution
 
-Enable JAX x64 before constructing a model when deep-contrast accuracy or the
-sampled-intensity reader requires double precision:
+Enable JAX x64 before constructing a model.
 
 ```python notest
 import jax

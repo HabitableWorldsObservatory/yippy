@@ -4,7 +4,6 @@ import json
 from dataclasses import replace
 
 import equinox as eqx
-import jax
 import numpy as np
 import pytest
 from astropy.io import fits
@@ -66,8 +65,7 @@ def test_export_preserves_stellar_density(
     inside = seps + header["RADLOD"] <= extent
     assert np.any(seps[inside] == 0) and np.any(seps[inside] > 0)
     expected = density_lod2 / angle_scale**2
-    with jax.enable_x64():
-        atol = float(ulps(128, np.float64(expected)) + ulps(4, expected))
+    atol = float(ulps(128, np.float64(expected)) + ulps(4, expected))
     np.testing.assert_allclose(
         data[inside, 1] / header["PIXSCALE"] ** 2,
         expected,
@@ -145,8 +143,8 @@ def test_export_names_separation_with_nonfinite_leakage(
     coro = unequal_product_grids
     record = coro.curves()
     axis = np.asarray(record.separation_lod)
-    # The lowest level is a normal float32 number, so the record holds it in
-    # either precision; the log-linear tail still overflows at 1e4 lambda/D.
+    # The lowest level is a normal float32 number, so the record holds it.
+    # But the log-linear tail still overflows at 1e4 lambda/D.
     levels = np.geomspace(1e-30, 1, axis.size)
     leakage = np.broadcast_to(levels, record.leakage_density_lod2.shape)
     record = replace(record, leakage_density_lod2=leakage)

@@ -58,11 +58,11 @@ def test_admitted_delivery_holds_strong_leaves(tmp_path):
     assert blended.blend_nodes is not None and backend.training_nodes is None
 
 
-def test_host_declarations_stay_float64(precision):
-    """Fails if a host declaration follows the lane or a float32 table is admitted.
+def test_host_declarations_stay_float64():
+    """Fails if a host declaration loses precision or a float32 table is admitted.
 
     Truth source: the contract that admission declarations are binary64 host
-    values in every lane; a table built at float32 is refused by the same
+    values; a table built at float32 is refused by the same
     check that guards the declaration. Exact dtype identities.
     """
     norm = Normalization("incident_photon", [1.0], [np.nan], (), "units")
@@ -80,7 +80,7 @@ def test_host_declarations_stay_float64(precision):
 
 
 def _fixed_records():
-    """A synthetic delivery fixed in host values, the same in either lane."""
+    """A synthetic delivery fixed in host values."""
     frame = Frame(500.0, 6.0, "circumscribed")
     pixels = PixelGrid((4, 4), 1.5, 1.5, np.eye(2) * 0.25, "lod", frame)
     products = sc.Products(
@@ -127,11 +127,11 @@ def _fixed_records():
     return products, reflection, checks, mirror
 
 
-def test_admission_identity_and_reasons_are_lane_invariant():
-    """Fails if the identity of the declarations or a refusal depends on the lane.
+def test_admission_identity_and_reasons_match_host_declarations():
+    """Fails if the identity of the declarations or a refusal changes.
 
     Truth source: one SHA-256 hex digest of a delivery fixed in host values,
-    pinned in this test and asserted in both lanes, and the reason bits of a
+    pinned in this test, and the reason bits of a
     monochromatic product whose wavelength 500.00001 nm differs from the
     lower limit 500.0 nm only below float32 resolution (it would pass if the
     limits were narrowed). Exact comparisons.
@@ -153,24 +153,15 @@ def test_admission_identity_and_reasons_are_lane_invariant():
     assert int(refused.reason_bits) == int(Reason.METADATA_CONFLICT)
 
 
-def test_reader_carries_no_host_float64_into_a_trace(precision):
-    """Fails if a jitted read takes a NumPy or float64 host input, or retraces.
+def test_reader_traces_only_device_arrays_once():
+    """Fails if a jitted read takes a NumPy input or retraces.
 
-    Truth source: the dynamic inputs ``eqx.filter_jit`` would pass (the array
-    leaves of the reader) and the input avals of the read's jaxpr; in the
-    float32 lane none is float64 and in either lane none is a NumPy array.
     Two readers built from equal deliveries share one compiled read. Exact.
     """
     first, second = (make_reader(delivery()) for _ in range(2))
     leaves = jax.tree.leaves(eqx.filter(first, eqx.is_array))
     assert leaves and all(isinstance(leaf, jax.Array) for leaf in leaves)
     query, product = jnp.zeros(2), jnp.int32(0)
-    jaxpr, _, _ = eqx.filter_make_jaxpr(lambda r, q, p: r.read(q, p).intensity)(
-        first, query, product
-    )
-    if precision == np.float32:
-        assert all(leaf.dtype != np.float64 for leaf in leaves)
-        assert all(v.aval.dtype != np.float64 for v in jaxpr.jaxpr.invars)
     traces = []
 
     @eqx.filter_jit

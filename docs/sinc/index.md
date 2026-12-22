@@ -291,8 +291,7 @@ pip install yippy
 installs the library. Add the plotting module `yippy.sinc.viz` with
 `pip install "yippy[viz]"`.
 
-Sinc construction works in either JAX precision. Enable JAX 64-bit mode
-before building a reader when you want binary64 read or scene arithmetic.
+Enable JAX 64-bit mode before building a reader.
 
 ```{toctree}
 :maxdepth: 1

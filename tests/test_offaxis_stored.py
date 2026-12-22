@@ -5,13 +5,12 @@ origin, a quarter table that starts off the axes (so both mirror images are adde
 and a full table with negative offsets. Two more rebin the stored PSFs: the
 off-axis quarter table to a 4 by 4 grid, and the quarter table read as pixel means.
 Each is built from synthetic arrays without files. The host record is checked on
-the NumPy class, and the device arrays and the reads on the JAX class, in both
-precision lanes.
+the NumPy class, and the device arrays and the reads on the JAX class in float64.
 
 The 200 read positions are stored with the outputs and fed back to the reads, so
 only the arithmetic of the reads can differ between platforms.
 
-Regenerate one lane's values by running this file under that lane with
+Regenerate the stored values by running this file with
 ``YIPPY_REGEN_GOLDEN=1``.
 """
 
@@ -142,7 +141,7 @@ def test_offaxis_backend_matches_the_stored_arrays_and_reads(precision):
     Basis: stored CPU output made before the layout code was restructured, which
     this code reproduces bitwise on the machine that made it. Integer leaves (the
     layout kind, counts, indices) compare exactly; the host record and the casts to
-    the lane's dtype are copies, flips and inserts. Float leaves compare to
+    float64 are copies, flips and inserts. Float leaves compare to
     ``PeakUlps(64)`` of the leaf, which allows another XLA build's vectorization of
     the FFT frequencies and the interpolation sums. The read positions are stored
     and fed back to the reads, so a platform's rounding in drawing them cannot

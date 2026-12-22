@@ -253,7 +253,7 @@ def test_stellar_frame_and_eqx(admitted, tmp_path, monkeypatch, precision):
     The Fourier oracle below checks pitch and frame handling, so the stellar map is
     resampled band-limited here; the shipped default is linear (sampling.py).
     The angular sky-response read is the reference for the reframed profile,
-    within 96 lane epsilon units for its DFT and interpolation roundoff.
+    within 96 float64 epsilon units for its DFT and interpolation roundoff.
     This catches using the native radii.
     """
     import yippy._stellar_intens as stellar_intens
@@ -388,7 +388,6 @@ def test_quadrant_precedence(tmp_path, defect):
         route_interpolation(tmp_path, "blend", None, None)
 
 
-@pytest.mark.float64_only(reason="Float64 reference roundoff for empirical residuals")
 def test_independent_checks(admitted, tmp_path):
     """Fails if independent images join training or empirical units are lost."""
     write_delivery(tmp_path)
@@ -441,8 +440,8 @@ def test_auto_fallback_and_bounded(tmp_path):
     assert result.selected_backend == 1
 
 
-def test_auto_and_explicit_sinc_admit_in_both_lanes(tmp_path, precision):
-    """Precision availability alone does not change the construction route."""
+def test_auto_and_explicit_sinc_admit_in_float64(tmp_path, precision):
+    """Both construction routes must select the sinc reader and accept the origin."""
     write_delivery(tmp_path, full=True)
     for requested in ("auto", "sinc"):
         _, backend, info = route_interpolation(tmp_path, requested, None, None)
@@ -648,7 +647,6 @@ def test_prefiltered_scene_uses_coefficient_renderer(tmp_path):
     assert not bounded.render_scene(scene, None, grid=bounded.grid).valid
 
 
-@pytest.mark.float64_only(reason="Float64 independent delivery validation")
 @pytest.mark.slow
 def test_public_delivery(tmp_path):
     """Fails if independent images disagree by over 1e-5 of their local peaks."""
@@ -928,7 +926,6 @@ def test_fallback_options_cache(tmp_path, monkeypatch, gate):
         assert perf_path.stat().st_mtime_ns == stamp
 
 
-@pytest.mark.float64_only(reason="Float64 reference roundoff for empirical residuals")
 @pytest.mark.parametrize(
     "measure,factor", [("point", 2.0), ("integral", 2.0), ("mean", 0.125)]
 )

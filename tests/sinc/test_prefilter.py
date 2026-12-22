@@ -69,7 +69,6 @@ def quadrant(tone_quadrant):
     return tone_quadrant
 
 
-@pytest.mark.float64_only(reason="Float64 prefilter reference and quadrature values")
 @pytest.mark.medium(reason="one filter design per tap count, up to 7 s")
 @pytest.mark.parametrize(
     "taps,half_width,tone,beta,filter_l1",
@@ -109,7 +108,6 @@ def test_design_figures_at_reference_band(taps, half_width, tone, beta, filter_l
     )
 
 
-@pytest.mark.float64_only(reason="Float64 prefilter reference and quadrature values")
 @pytest.mark.medium(reason="dense tone scan of an assembled design, 5 s")
 @pytest.mark.parametrize(
     "taps,half_width,band,size,reflected",
@@ -210,7 +208,6 @@ def bump_stencil(query, origin, spacing, profile, beta, scale):
     ]
 
 
-@pytest.mark.float64_only(reason="Float64 stencil switch-point neighbors")
 @pytest.mark.parametrize("taps", [7, 8])
 def test_stencil_modes_agree_at_switch_points(full, taps):
     """Fails if eager, jit and vmap pick different taps where a stencil switches.
@@ -264,7 +261,6 @@ QUERIES = [
 ]
 
 
-@pytest.mark.float64_only(reason="Float64 prefilter reference and quadrature values")
 @pytest.mark.medium(reason="host quadrature oracle per query, 6 s")
 @pytest.mark.parametrize("fixture", ["full", "quadrant"])
 def test_reads_match_independent_oracle(fixture, request):
@@ -466,15 +462,8 @@ def test_design_is_host_float64_and_coefficients_are_the_wide_build_of_the_store
 ):
     """Coefficients are the float64 build of the stored samples, rounded once.
 
-    The grid stores the delivery as a bulk leaf: at the working precision, or
-    at the delivered precision when that is narrower, so the coefficient dtype
-    is the narrower of the delivered dtype and the lane (a float32 delivery
-    stays float32 in both lanes). The coefficient build runs in float64 from
-    those stored samples. A float64 delivery in a float32 process is therefore
-    rounded twice in the chain, once on storage and once on the coefficients.
-    Basis: unit roundoff u = eps / 2 for each of the two roundings, the
-    storage one amplified by the filter gain, plus 64 float64 epsilons of the
-    two float64 builds; one more rounding of the output exceeds it.
+    The coefficient dtype matches the delivery. Build in float64 and
+    compare exactly after a single cast to the storage dtype.
     """
     data = delivery(shape=(2, 2))
     source = (
@@ -487,27 +476,15 @@ def test_design_is_host_float64_and_coefficients_are_the_wide_build_of_the_store
         reader.profile, reader.grid.products, reader.grid.source, False, reader.domain
     )
     assert all(design.direct.dtype == np.float64 for design in designs)
-    storage = min(np.dtype(delivered), np.dtype(precision), key=lambda d: d.itemsize)
+    storage = np.dtype(delivered)
     assert reader.coefficients.dtype == storage
     shape = reader.coefficients.shape
-    stored = source.astype(storage)
-    wide = build_coefficients(stored.astype(np.float64).reshape(shape), designs)
+    wide = build_coefficients(source.astype(np.float64).reshape(shape), designs)
     np.testing.assert_array_equal(reader.coefficients, wide.astype(storage))
-    if precision == np.float32 and delivered == np.float64:
-        true = build_coefficients(source.reshape(shape), designs)
-        gain = math.prod(
-            float(np.abs(design.direct).sum(axis=1).max()) for design in designs
-        )
-        unit = eps(np.float32) / 2
-        scale = gain * np.abs(source).max()
-        bound = unit * (1 + unit) * scale + unit * np.abs(true)
-        bound = bound + 64 * eps(np.float64) * scale
-        error = np.abs(np.asarray(reader.coefficients, np.float64) - true)
-        assert np.all(error <= bound)
 
 
 @pytest.mark.parametrize("sample_dtype", [np.float32, np.float64])
-def test_coefficient_overflow_refuses_reader(sample_dtype, precision):
+def test_coefficient_overflow_refuses_reader(sample_dtype):
     """The positive half of a signed filter can exceed the storage range."""
     data = delivery(shape=(2, 2))
     designs = design_grid(
@@ -524,7 +501,7 @@ def test_coefficient_overflow_refuses_reader(sample_dtype, precision):
     data["intensity_nodes"] = np.broadcast_to(
         samples.reshape(1, -1, 1, 1), data["intensity_nodes"].shape
     )
-    if precision == np.float32 or sample_dtype == np.float32:
+    if sample_dtype == np.float32:
         with pytest.raises(ValueError, match=r"coefficients.*float32"):
             make_prefiltered(data)
     else:
@@ -591,7 +568,6 @@ def test_batch_checks_and_node_reads(full):
     )
 
 
-@pytest.mark.float64_only(reason="Float64 reference accumulation from float32 storage")
 def test_float32_storage_stays_near_float64(full):
     """Fails if float32 coefficients are filtered in float32 or lose their scale.
 

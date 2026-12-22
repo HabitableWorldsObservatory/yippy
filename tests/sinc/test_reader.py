@@ -26,7 +26,7 @@ def test_off_node_analytic_and_scale(full_reader):
 
     The largest source frequency is .16 cycles/lod at pitch .25 (8% of
     Nyquist). Check all tap indices against the host floor rule so a one-node
-    shift fails in either precision. The intensity bound adds 48 operations
+    shift fails. The intensity bound adds 48 operations
     for phase, kernel evaluation and two 32-tap sums.
     Scaling a table adds one operation to the two contractions (32 epsilon units).
     """

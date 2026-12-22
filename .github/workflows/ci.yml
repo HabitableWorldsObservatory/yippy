@@ -53,8 +53,8 @@ jobs:
     name: Quick tier (py${{ matrix.python-version }}, ${{ matrix.precision }})
     if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.tier != 'slow')
     runs-on: ubuntu-latest
-    # Runaway guard only: three times the cold median job time per lane (set from the report runs).
-    timeout-minutes: ${{ matrix.precision == 'float64' && 29 || 19 }}
+    # Runaway guard only: three times the cold median job time (set from the report runs).
+    timeout-minutes: 29
     strategy:
       fail-fast: false
       matrix:

@@ -230,7 +230,6 @@ def test_shuffled_coordinates_and_float32_offsets(full_delivery):
     assert "exact_quotient_floor_v1" in result.receipt.profile_id
 
 
-@pytest.mark.float64_only(reason="Float64 reference roundoff for empirical residuals")
 def test_checkset_is_empirical(full_delivery):
     """Fails if independent residuals become a bound or lose their scope."""
     positions = jnp.array([[0.13, -0.21], [-0.21, 0.13]])
@@ -268,18 +267,6 @@ def test_checkset_is_empirical(full_delivery):
     )
     assert bool(jnp.all((result.reason_bits & Reason.EMPIRICAL_ONLY) != 0))
     assert bool(jnp.all(jnp.isinf(result.abs_error_bound)))
-
-
-def test_reader_after_disabling_x64(full_reader):
-    """Disabling x64 preserves float32 reads and refuses resident float64 leaves."""
-    with jax.enable_x64(False):
-        query, product = jnp.zeros(2), jnp.int32(0)
-        for read in (full_reader.read, eqx.filter_jit(full_reader.read)):
-            if full_reader.grid.intensity.dtype == np.float64:
-                with pytest.raises(PrecisionError, match="requires float64"):
-                    read(query, product)
-            else:
-                assert read(query, product).accepted
 
 
 @pytest.mark.parametrize(

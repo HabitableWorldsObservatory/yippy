@@ -36,7 +36,6 @@ def truth(q, origin, h):
 compiled_floor = eqx.filter_jit(exact_quotient_floor_v1)
 
 
-@pytest.mark.float64_only(reason="Float64 floor boundaries and subnormal bit patterns")
 def test_floor_edge_list():
     """Fails if reciprocal rounding changes cell ownership; integer truth is exact."""
     queries = []
@@ -65,7 +64,7 @@ def test_floor_edge_list():
 
 def test_flush_signed_zero(precision):
     """Only nonzero subnormals lose their tangent. Sign bits survive."""
-    integer = np.int32 if precision == np.float32 else np.int64
+    integer = np.int64
     sign = np.iinfo(integer).min
     bits = jnp.array([1, sign + 1, 0, sign], dtype=integer)
     tiny = jax.lax.bitcast_convert_type(bits, precision)
@@ -77,15 +76,12 @@ def test_flush_signed_zero(precision):
 
 
 def test_bump_edge_curvature(precision):
-    """Check the last float32 interior point and a near-cut float64 point.
+    """Check the curvature just inside the cutoff.
 
     Reference: differentiate sum(s**k / k!**2) / I0(12) twice in 72-digit
     arithmetic at s = 36 * (1 - (a/4)**2). Allow 32 ulps for normalization.
     """
-    if precision == np.float32:
-        offset, expected = 4 - 2**-22, 0.008311827709054447
-    else:
-        offset, expected = 4 - 1e-12, 0.00831181700796027
+    offset, expected = 4 - 1e-12, 0.00831181700796027
     curvature = jax.vmap(jax.grad(jax.grad(bump)), in_axes=(0, None, None))
     actual = curvature(jnp.array([offset, 4.0, 4.5]), 8, 12)
     np.testing.assert_array_max_ulp(actual[0], precision.type(expected), maxulp=32)
@@ -93,7 +89,7 @@ def test_bump_edge_curvature(precision):
 
 
 @pytest.mark.medium(reason="second-order forward and reverse stencil checks")
-def test_stencil_at_signed_zero(precision):
+def test_stencil_at_signed_zero():
     """Shift the origins to keep both axes on the same taps across zero."""
     origin = jnp.array([-0.25, -0.375])
 
@@ -102,7 +98,7 @@ def test_stencil_at_signed_zero(precision):
         _, w = stencil(query, origin, jnp.ones(2))
         return w[0, 15] * w[1, 15]
 
-    step, tol = (0.002, 0.001) if precision == np.float32 else (1e-4, 1e-6)
+    step, tol = 1e-4, 1e-6
     check_grads(
         central_weight,
         (jnp.array([0.0, -0.0]),),
@@ -131,7 +127,6 @@ def test_floor_fraction_property(q, origin, h, precision):
     assert float(exact_quotient_floor_v1(*args)) == expected
 
 
-@pytest.mark.float64_only(reason="Finite differences at a 1e-5 step")
 def test_raw_kernel_and_gradient():
     """Fails on DC normalization, endpoint inclusion or inactive sqrt singularities.
 
@@ -174,10 +169,9 @@ def test_host_origin_retains_the_local_phase(precision):
     )
     position = jnp.asarray(query)
     found = stencil(position)
-    if precision == np.dtype("float64"):
-        precision_pair(
-            lambda q: stencil(q).weights, (position,), bound=14 * eps(np.float32)
-        )
+    precision_pair(
+        lambda q: stencil(q).weights, (position,), bound=14 * eps(np.float32)
+    )
     np.testing.assert_array_equal(found.nodes, expected)
     np.testing.assert_allclose(
         found.weights, weights_ref, rtol=0, atol=14 * eps(precision)
@@ -185,7 +179,7 @@ def test_host_origin_retains_the_local_phase(precision):
 
 
 def test_stencil_matches_host_subtraction_at_a_zero_crossing():
-    """Both lanes use the binary64 rounding boundary for the same queries."""
+    """The stencil uses the binary64 rounding boundary for the same queries."""
     origin = np.array([-5.0, -5.0])
     spacing = np.array([0.25, 0.25])
     queries = np.array([[-(2.0**-55), -(2.0**-48)], [0.0, 2.0**-55]])
@@ -216,7 +210,7 @@ def test_runtime_switch_uses_shared_coordinate_grid(precision):
 
 
 @pytest.mark.medium(reason="both AD modes across a tap switch")
-def test_reader_at_cell_edge(quadrant_reader, precision):
+def test_reader_at_cell_edge(quadrant_reader):
     """Follow a common tap across a raw switch, excluding the moving cutoff."""
 
     @eqx.filter_jit
@@ -224,7 +218,7 @@ def test_reader_at_cell_edge(quadrant_reader, precision):
         result = quadrant_reader.stencil(query)
         return jnp.sum(jnp.where(result.nodes == 1, result.weights, 0.0))
 
-    step, tol = (0.0005, 0.002) if precision == np.float32 else (1e-5, 1e-6)
+    step, tol = 1e-5, 1e-6
     check_grads(
         adjacent_weight,
         (jnp.array([-0.0, 0.0]),),
@@ -237,9 +231,9 @@ def test_reader_at_cell_edge(quadrant_reader, precision):
 
 
 @pytest.mark.medium(reason="joint bump offset and shape curvature")
-def test_bump_gradients(precision):
+def test_bump_gradients():
     """A smooth interior point exercises beta as well as the offset."""
-    step, tol = (0.003, 0.001) if precision == np.float32 else (1e-4, 1e-6)
+    step, tol = 1e-4, 1e-6
     check_grads(
         lambda x, beta: bump(x, 8, beta),
         (jnp.array(0.75), jnp.array(12.0)),

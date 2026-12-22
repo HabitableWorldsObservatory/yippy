@@ -184,7 +184,6 @@ def test_circle_matches_independently_sampled_airy(pixel_lod, shift_pix, radius_
 
 @pytest.mark.parametrize("pixel_lod", [0.25, 0.5])
 @pytest.mark.parametrize("shift_pix", [0.0, 0.3])
-@pytest.mark.float64_only(reason="Float64 independently sampled Airy reference")
 def test_truncation_matches_independently_sampled_airy(pixel_lod, shift_pix):
     """Threshold membership and flux agree with directly sampled Airy values."""
     rows, cols = np.mgrid[-100:100, -100:100] + 0.5
@@ -209,7 +208,6 @@ def test_truncation_matches_independently_sampled_airy(pixel_lod, shift_pix):
     assert float(flux) == pytest.approx(expected_flux, rel=2e-6)
 
 
-@pytest.mark.float64_only(reason="Float64 shipped subpixel quadrature benchmark")
 @pytest.mark.parametrize(
     "aperture",
     [

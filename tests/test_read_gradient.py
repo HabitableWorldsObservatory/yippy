@@ -62,7 +62,6 @@ def _weighted_read(backend):
     return read
 
 
-@pytest.mark.float64_only(reason="Finite differences at a 1e-7 step")
 @pytest.mark.parametrize("name", ["origin", "node", "generic"])
 @pytest.mark.parametrize("kind", ["1d", "2dq", "rings"])
 def test_read_gradient_is_finite_and_matches_finite_difference(kind, name, backends):

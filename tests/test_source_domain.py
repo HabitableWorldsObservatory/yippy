@@ -75,7 +75,7 @@ def test_host_coordinates_keep_hull_admission(coros, kind):
     """The radius-6 disk and square hull allow 1e-6 of the circumradius.
 
     These host coordinates straddle the slack limit but round to the same
-    float32 number. A float32 reader must distinguish their masks.
+    float32 number. The reader must distinguish their masks.
     """
     coro = coros[kind]
     radius = HULL if kind == "1d" else np.sqrt(2) * HULL
@@ -154,7 +154,6 @@ POINTS = {
 }
 
 
-@pytest.mark.float64_only(reason="Finite differences at a 1e-7 step")
 @pytest.mark.parametrize("kind", KINDS)
 @pytest.mark.parametrize("name", list(POINTS))
 def test_gradient_matches_central_differences(coros, kind, name):

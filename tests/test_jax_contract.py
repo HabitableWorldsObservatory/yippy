@@ -118,14 +118,10 @@ def test_vmap_over_separations_equals_a_loop(syn_eqx_1d):
     )
 
 
-# Step for the central difference. Too small and a float32 subtraction of two
-# nearly equal values loses the answer to cancellation; too large and the
-# curvature of the interpolant shows up as truncation error. Measured across
-# both curves and three separations before this test was written: at 1e-3 the
-# agreement is 2.5e-3, at 0.05 it is between 3e-6 and 7e-4, and by 0.2 the
-# curved contrast curve is drifting again. Tolerance basis: spike.
-DIFFERENCE_STEP = 0.05
-GRADIENT_TOL = 1e-3
+# Balance float64 cancellation against the quadratic truncation error
+# of a central difference inside each smooth interpolation interval.
+DIFFERENCE_STEP = 1e-5
+GRADIENT_TOL = 1e-6
 
 
 @pytest.mark.parametrize("name", ["throughput", "raw_contrast"])
@@ -197,12 +193,12 @@ def test_the_same_position_gives_identical_psfs_to_roundoff(syn_coro_1d):
     Tolerance basis: XLA's multithreaded CPU kernels may partition the FFTs and
     the weighted neighbor sum differently between calls, which changes the
     order of floating-point additions and moves pixels by up to one unit
-    roundoff (about 6e-8 of the peak in float32). ``1e-6`` of the peak leaves
+    roundoff. ``1e-12`` of the peak leaves
     margin for that while any stateful error is far larger.
     """
     coro = syn_coro_1d
     first = np.asarray(coro._offaxis_backend(2.0 * lod, 1.0 * lod).data)
     second = np.asarray(coro._offaxis_backend(2.0 * lod, 1.0 * lod).data)
-    assert np.allclose(first, second, rtol=0, atol=1e-6 * first.max()), (
+    assert np.allclose(first, second, rtol=0, atol=1e-12 * first.max()), (
         "repeated synthesis differs beyond floating-point roundoff"
     )

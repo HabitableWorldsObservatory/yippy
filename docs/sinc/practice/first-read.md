@@ -56,8 +56,7 @@ given. This toy grid is not the public delivery that {doc}`yippy` and
 {doc}`../validation` use, which has 27 by 31 nodes.
 
 The first cell enables JAX 64-bit mode to select binary64 arithmetic for
-the example, then builds the delivery. For binary32 reads, build the reader
-with JAX 64-bit mode off.
+the example, then builds the delivery.
 
 ```{code-cell} python
 import jax

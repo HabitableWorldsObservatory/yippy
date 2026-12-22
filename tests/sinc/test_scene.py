@@ -6,7 +6,6 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from hwoutils.numerics import roundoff
-from hwoutils.precision import PrecisionError
 from jax.test_util import check_grads
 
 import yippy.sinc as sc
@@ -229,7 +228,6 @@ def test_refusals_padding_and_margin(tone_quadrant):
     assert not bool(refused.accepted) and bool(refused.sampling_ok)
 
 
-@pytest.mark.float64_only(reason="Float64 reference accumulation from float32 storage")
 @pytest.mark.medium(reason="admits and builds a float32 table, 5 s")
 def test_float32_storage_renders_like_summed_reads(tone_full):
     """Fails if a float32 table is contracted in float32.
@@ -300,7 +298,7 @@ def test_construction_refusals(tone_full):
 
 
 @pytest.mark.medium(reason="forward and reverse render derivatives")
-def test_gradients_through_the_render(tone_quadrant, precision):
+def test_gradients_through_the_render(tone_quadrant):
     """Fails if flux or position gradients are wrong, or NaN on a refused render.
 
     Both signed zeros lie inside cells of the odd-tap reflected grid.
@@ -319,7 +317,7 @@ def test_gradients_through_the_render(tone_quadrant, precision):
         return jnp.sum(weights * renderer.render_points(positions, amounts).intensity)
 
     # Balance rounding in the sum of 30 pixels against O(step**2) error.
-    step, tol = (0.002, 0.002) if precision == np.float32 else (1e-6, 1e-5)
+    step, tol = 1e-6, 1e-5
     check_grads(
         score,
         (points, flux),
@@ -334,7 +332,6 @@ def test_gradients_through_the_render(tone_quadrant, precision):
         np.testing.assert_array_equal(g, 0.0)
 
 
-@pytest.mark.float64_only(reason="Float64 reference accumulation from float32 storage")
 @pytest.mark.medium(reason="admits a float32 quadrant and renders it twice, 5 s")
 def test_float32_table_accumulation(tone_quadrant, monkeypatch):
     """Fails if a float32 table is contracted in the wrong precision or block order.
@@ -365,14 +362,14 @@ def test_float32_table_accumulation(tone_quadrant, monkeypatch):
         sc.SceneRenderer(reader, 0, points, accumulate="float32")
 
 
-@pytest.mark.float32_only(
-    reason="Float64 absence must raise the shared precision error"
-)
-def test_explicit_float64_accumulation_requires_x64(tone_full):
-    """A float32 scene can render, while an explicit float64 request refuses."""
+def test_explicit_float64_accumulation_matches_default(tone_full):
+    """Both settings select the same float64 contraction, down to the last bit."""
     points, flux = scene_points()
     reader = tone_full["reader"]
     result = sc.SceneRenderer(reader, 0, points).render_points(points, flux)
-    assert result.accepted and result.intensity.dtype == jnp.float32
-    with pytest.raises(PrecisionError, match=r"float64 accumulation.*Enable x64"):
-        sc.SceneRenderer(reader, 0, points, accumulate="float64")
+    assert result.accepted and result.intensity.dtype == jnp.float64
+    explicit = sc.SceneRenderer(reader, 0, points, accumulate="float64").render_points(
+        points, flux
+    )
+    assert explicit.accepted and explicit.intensity.dtype == jnp.float64
+    np.testing.assert_array_equal(explicit.intensity, result.intensity)

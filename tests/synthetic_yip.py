@@ -288,8 +288,7 @@ def write_synthetic_yip(
             psf = _gaussian_psf(
                 npix, pixscale, center, x, y, psf_sigma_lod, psf_flux * t_occ
             )
-            # Tail values near the float32 normal range are rejected by the reader
-            # in the single-precision lane; they are far below the peak.
+            # Match the tail cutoff used by the disk integration reference.
             return np.where(psf < FLUSH_BELOW, 0.0, psf)
 
     xx, yy = _grids(npix, pixscale, center)

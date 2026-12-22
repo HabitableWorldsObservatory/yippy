@@ -5,7 +5,7 @@ so an error here moves every planet in the stack by the same amount and no
 downstream test that compares a frame against another frame can see it. The
 assertions use a synthetic package whose PSF is a single Gaussian blob at a
 known offset, which locates the peak with a quadratic fit to log intensity.
-The 1e-5 pixel bound allows float32 FFT roundoff; a half-pixel shift fails it.
+The 1e-11 pixel bound allows float64 FFT roundoff; a half-pixel shift fails it.
 
 The expected column and row come from the package's declared centre and pixel
 scale, ``column = center_x + x / pixscale`` and ``row = center_y + y / pixscale``,
@@ -63,11 +63,11 @@ def test_a_source_at_positive_x_lands_on_the_expected_column(package, coro):
     for separation in GRID_ALIGNED_LOD:
         row, column = _peak(coro, separation, 0.0)
         expected_column, expected_row = package.pixel_of(separation, 0.0)
-        assert column == pytest.approx(expected_column, abs=1e-5, rel=0), (
+        assert column == pytest.approx(expected_column, abs=1e-11, rel=0), (
             f"a source at x = +{separation} lambda/D landed on column {column}, "
             f"not {expected_column:.0f}"
         )
-        assert row == pytest.approx(expected_row, abs=1e-5, rel=0), (
+        assert row == pytest.approx(expected_row, abs=1e-11, rel=0), (
             f"a source on the x axis landed on row {row}, not {expected_row:.0f}; "
             "x and y are swapped"
         )
@@ -78,11 +78,11 @@ def test_a_source_at_positive_y_lands_on_the_expected_row(package, coro):
     for separation in GRID_ALIGNED_LOD:
         row, column = _peak(coro, 0.0, separation)
         expected_column, expected_row = package.pixel_of(0.0, separation)
-        assert row == pytest.approx(expected_row, abs=1e-5, rel=0), (
+        assert row == pytest.approx(expected_row, abs=1e-11, rel=0), (
             f"a source at y = +{separation} lambda/D landed on row {row}, "
             f"not {expected_row:.0f}"
         )
-        assert column == pytest.approx(expected_column, abs=1e-5, rel=0), (
+        assert column == pytest.approx(expected_column, abs=1e-11, rel=0), (
             f"a source on the y axis landed on column {column}, "
             f"not {expected_column:.0f}; x and y are swapped"
         )
@@ -120,7 +120,7 @@ def test_the_response_is_symmetric_about_the_declared_centre(package, coro):
         _, positive_column = _peak(coro, separation, 0.0)
         _, negative_column = _peak(coro, -separation, 0.0)
         midpoint = (positive_column + negative_column) / 2.0
-        assert midpoint == pytest.approx(package.center, abs=1e-5, rel=0), (
+        assert midpoint == pytest.approx(package.center, abs=1e-11, rel=0), (
             f"+/-{separation} lambda/D land on columns {positive_column} and "
             f"{negative_column}, symmetric about {midpoint}, but the package "
             f"declares its axis at {package.center}"
@@ -131,12 +131,12 @@ def test_negative_offsets_are_at_least_self_consistent_between_axes(package, cor
     """Whatever the centre convention is, x and y must share it.
 
     A correction applied to only one axis would leave the response asymmetric.
-    The tolerance is the 1e-5 pixel float32 peak-fit floor used above.
+    The tolerance is the 1e-11 pixel peak-fit allowance used above.
     """
     for separation in GRID_ALIGNED_LOD:
         _, negative_column = _peak(coro, -separation, 0.0)
         negative_row, _ = _peak(coro, 0.0, -separation)
-        assert negative_column == pytest.approx(negative_row, abs=1e-5, rel=0), (
+        assert negative_column == pytest.approx(negative_row, abs=1e-11, rel=0), (
             f"a source at x = -{separation} lands on column {negative_column} "
             f"but one at y = -{separation} lands on row {negative_row}; the "
             "two axes disagree about the centre convention"

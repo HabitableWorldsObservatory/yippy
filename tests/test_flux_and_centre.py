@@ -152,7 +152,7 @@ def test_the_separation_map_is_measured_about_the_optical_axis(
 
 
 def test_both_paths_agree_about_where_the_axis_is(syn_coro_1d, synthetic_1d):
-    """The map and synthesis share an axis, to the 1e-5 pixel float32 fit floor."""
+    """The map and synthesis share an axis, to the 1e-11 pixel fit tolerance."""
     separation_map = np.asarray(syn_coro_1d.grid.radius())
     nearest = np.argwhere(separation_map == separation_map.min())
     map_center = float(np.mean(nearest[:, 1]))
@@ -168,7 +168,7 @@ def test_both_paths_agree_about_where_the_axis_is(syn_coro_1d, synthetic_1d):
             columns.append(col + 0.5 * (a - c) / (a - 2 * b + c))
     synthesis_center = float(np.mean(columns))
 
-    assert synthesis_center == pytest.approx(float(map_center), abs=1e-5, rel=0), (
+    assert synthesis_center == pytest.approx(float(map_center), abs=1e-11, rel=0), (
         f"the separation map is centered on column {map_center} while off-axis "
         f"synthesis is centered on {synthesis_center}"
     )

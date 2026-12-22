@@ -36,7 +36,7 @@ def zero_coro(tmp_path_factory):
 
 
 def test_zero_stellar_samples_are_preserved(zero_coro):
-    """Use the delivered samples as truth, with 1e-6 for float32 rounding."""
+    """Use the delivered samples as truth, with 1e-12 for float64 rounding."""
     host = zero_coro._host.stellar_intens
     diameters = np.array([0.0, 0.05, 0.1])
     expected = host(diameters * lod).integrated().data
@@ -44,9 +44,9 @@ def test_zero_stellar_samples_are_preserved(zero_coro):
     for maps in (expected, actual):
         np.testing.assert_array_equal(maps[:, 0, 1], 0)
         assert maps[0, 0, 0] == 0
-        np.testing.assert_allclose(maps[2, 0, 0], STELLAR_LEVEL, rtol=1e-6, atol=0)
+        np.testing.assert_allclose(maps[2, 0, 0], STELLAR_LEVEL, rtol=1e-12, atol=0)
         assert 0 < maps[1, 0, 0] < STELLAR_LEVEL
-    np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=0)
+    np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=0)
     np.testing.assert_array_equal(
         host.diams.value, zero_coro.package.stellar_diameters_lod
     )
@@ -57,17 +57,15 @@ def test_zero_stellar_samples_are_preserved(zero_coro):
     )
 
 
-@pytest.mark.float32_only(reason="Reads a float32 object with a float64 request")
 def test_final_knot_keeps_a_zero_sample_exact(zero_coro):
     """Endpoint rounding must preserve a delivered zero after a positive sample."""
     host = zero_coro._host.stellar_intens
     endpoint = host.diams[-1]
     assert host(endpoint).data[0, 2] == 0
-    with jax.enable_x64():
-        read = jax.jit(lambda d: zero_coro.stellar_map(None, d).integrated().data[0, 2])
-        value = np.asarray(read(np.float64(endpoint.value)))
+    read = jax.jit(lambda d: zero_coro.stellar_map(None, d).integrated().data[0, 2])
+    value = np.asarray(read(np.float64(endpoint.value)))
     assert value == 0
-    assert value.dtype == np.float32
+    assert value.dtype == np.float64
 
 
 @pytest.fixture(scope="module")
@@ -183,16 +181,12 @@ def test_subnormal_stellar_sample_requires_wider_working_dtype(tmp_path, precisi
     with fits.open(tmp_path / "stellar_intens.fits", mode="update") as hdus:
         hdus[0].data[:, 0, 0] = [1e-2, 1e-39, 1e-2]
 
-    if precision == np.dtype("float32"):
-        with pytest.raises(ValueError, match=r"1 positive stellar sample.*float32"):
-            open_yip(tmp_path).prepare()
-    else:
-        coro = open_yip(tmp_path).prepare()
-        assert coro._stellar_linear_interp is None
-        image = coro.stellar_map(None, 0.1).integrated()
-        value = np.asarray(image.data)[0, 0]
-        assert value.dtype == precision
-        assert value == np.float64(1e-39)
+    coro = open_yip(tmp_path).prepare()
+    assert coro._stellar_linear_interp is None
+    image = coro.stellar_map(None, 0.1).integrated()
+    value = np.asarray(image.data)[0, 0]
+    assert value.dtype == precision
+    assert value == np.float64(1e-39)
 
 
 def test_stellar_diameter_gradient_is_finite(zero_coro):
@@ -223,7 +217,7 @@ def test_positive_aavc_stellar_map_uses_log_cubic_spline(shipped_coro, precision
     samples = delivered[:, row, column].astype(np.float64)
     expected = np.exp(CubicSpline(diameters, np.log(samples))(diameter))
     linear = PchipInterpolator(diameters, samples)(diameter)
-    # The measured relative gap is 0.7394, well above float32 rtol=2e-5.
+    # The measured relative gap is 0.7394, well above rtol=2e-5.
     np.testing.assert_allclose(abs(linear - expected) / expected, 0.7394, atol=1e-4)
 
     knots = np.asarray(shipped_coro.stellar_map(None, diameters).integrated().data)

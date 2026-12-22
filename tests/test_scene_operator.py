@@ -73,7 +73,7 @@ def test_render_matches_the_dense_contraction(tmp_path, kind, symmetric):
     whole grid lit). Away from it they differ by the smaller negative ringing
     the reads clip and, for the radial table, by the sub-pixel remainder a
     stored PSF shares across sources: measured 9e-6 of the peak and 4e-6 of the
-    flux, in float32 and float64 alike.
+    flux.
     """
     package = write_synthetic_yip(
         tmp_path / kind,
@@ -100,8 +100,8 @@ def test_shipped_package_blocks_size_and_estimate(coro):
     """Fails if the node form drifts from the per-source blend on real 2D PSFs.
 
     Three blocks of sources (core, mid field, far field) are lit at random flux;
-    agreement must hold to 1e-5 of the image peak and of the total flux, the
-    float32 rounding of the two paths (measured 1.1e-6 and 1.9e-6). The built
+    agreement must hold to 1e-5 of the image peak and of the total flux.
+    This covers the clipping of faint PSF wings in the dense read. The built
     arrays must match the reported resident bytes and stay far below the
     per-source cube (8.6 GB).
     """
@@ -121,7 +121,6 @@ def test_shipped_package_blocks_size_and_estimate(coro):
     assert estimate["total"] == estimate["resident"] + estimate["scratch"]
 
 
-@pytest.mark.float64_only(reason="Central finite differences at a 1e-6 step")
 def test_render_is_linear_mirrored_and_differentiable(tmp_path):
     """Fails if the render stops being exactly linear in flux or loses reflection.
 

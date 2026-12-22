@@ -56,7 +56,7 @@ def test_multiband_forwards_diameter(cached_diameter_coro):
 
 
 def test_yippy_diameter_jit_and_vmap(cached_diameter_coro):
-    """16 float32 eps for the log spline evaluated eagerly, JIT and vmap."""
+    """16 float64 eps for the log spline evaluated eagerly, JIT and vmap."""
     c = cached_diameter_coro
 
     def f(d):
@@ -73,7 +73,7 @@ def test_yippy_diameter_jit_and_vmap(cached_diameter_coro):
     np.testing.assert_allclose(
         jax.jit(jax.vmap(f))(diameters),
         expected,
-        rtol=16 * np.finfo(np.float32).eps,
+        rtol=16 * np.finfo(np.float64).eps,
         atol=0.0,
     )
 

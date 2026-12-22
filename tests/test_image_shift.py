@@ -59,7 +59,6 @@ def test_none_and_zero_shift_are_the_unshifted_read(coro, detector):
     )
 
 
-@pytest.mark.float64_only(reason="finite-difference gradient reference")
 def test_shift_gradient_matches_central_difference(coro, detector):
     """Fails if the derivative with respect to the shift is wrong.
 
@@ -109,15 +108,15 @@ def test_whole_pixel_shift_rolls_the_offset_source_toward_plus_x(coro, detector)
 
     The source sits at x_lod = 1 (two native pixels off axis), then the image
     is shifted by two columns and minus one row. Truth: np.roll of the
-    unshifted read on the interior, tolerance 2e-12 of the peak in float64
-    and 2e-5 in float32; flux changes by under 1e-6 of itself (the table
+    unshifted read on the interior, tolerance 2e-12 of the peak in float64.
+    The flux changes by under 1e-6 of itself (the table
     footprint clips the wings a whole pixel in). Sign anchor: the peak column
     rises by two.
     """
     _, grid = detector
     base = np.asarray(_psf(coro, grid, {}))
     shifted = np.asarray(_psf(coro, grid, {"shift_pix": jnp.array([2.0, -1.0])}))
-    tol = (2e-12 if base.dtype == np.float64 else 2e-5) * base.max()
+    tol = 2e-12 * base.max()
     rolled = np.roll(base, (-1, 2), axis=(0, 1))
     inner = (slice(MARGIN, -MARGIN),) * 2
     np.testing.assert_allclose(shifted[inner], rolled[inner], rtol=0, atol=tol)
@@ -135,7 +134,7 @@ def test_whole_pixel_shift_rolls_the_offset_source_toward_plus_x(coro, detector)
     )
     for plain, moved in ((star, star_shifted), (sky, sky_shifted)):
         reference = np.roll(np.asarray(plain.data), 2, axis=1)
-        tol = (2e-12 if base.dtype == np.float64 else 2e-5) * reference.max()
+        tol = 2e-12 * reference.max()
         np.testing.assert_allclose(
             np.asarray(moved.data)[inner], reference[inner], rtol=0, atol=tol
         )

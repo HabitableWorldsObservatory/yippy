@@ -127,7 +127,6 @@ def assert_stellar_read(
     (x, wx), (y, wy) = axes
     ny, nx = table.shape
     abs_table = np.abs(table)
-    # Host float64 epsilon remains available in a float32 JAX process.
     host_eps = eps(np.float64)
     coordinate_ops = 8 * (
         max(1.0, np.max(np.abs(x))) / wx + max(1.0, np.max(np.abs(y))) / wy

@@ -187,7 +187,7 @@ def test_stellar_read_is_continuous_where_the_floor_binds(shipped_coro):
     central null. The maximum of two reads moves by no more than the larger
     of their moves, so each supported pixel of the floored read changes by at
     most the larger of the spline read's change and the floor's change.
-    Tolerance basis: exact algebra, plus rounding (16 units of float32
+    Tolerance basis: exact algebra, plus rounding (16 units of float64
     epsilon of the pixel). Mutant: a switch to the linear read where the
     spline is negative fails at the first step.
 
@@ -219,7 +219,7 @@ def test_stellar_read_is_continuous_where_the_floor_binds(shipped_coro):
             before, spline0, floor0, supported0 = previous
             both = supported & supported0
             allowed = np.maximum(np.abs(spline - spline0), np.abs(floor - floor0))
-            rounding = 16 * np.finfo(np.float32).eps * np.abs(floored)
+            rounding = 16 * np.finfo(np.float64).eps * np.abs(floored)
             change = np.abs(floored - before)
             assert np.all((change - allowed - rounding)[both] <= 0.0), k
         previous = reads
