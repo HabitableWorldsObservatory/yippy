@@ -15,6 +15,7 @@ from optixstuff.light import (
     PIXEL_UNKNOWN,
     SOURCE_LEFT_OUT,
     BandRule,
+    Lattice,
     Pose,
     is_unknown,
 )
@@ -55,15 +56,15 @@ def test_shared_contract(tmp_path):
     """Fails if a pose moves the source on the mask or a star is not made of points.
 
     The leak grows as the fourth power of the offset, so seven points, here at delivered
-    offsets, average the disk of a star but for the higher powers. The cells end 5.4
+    offsets, average the disk of a star but for the higher powers. The points end 5.6
     lambda/D from the axis. Sky beyond them and the reading beside the mask make up to
-    21 percent of the even sky. A point is clipped at zero and a map of cells is not,
+    21 percent of the even sky. A point is clipped at zero and a map of light is not,
     which is worth 1e-6 of the peak. The end of the stamp leaves waves above the cutoff.
     """
     ring = np.sqrt(2 / 3) * 0.25
     radii = (0.1, ring, 0.5, 0.8, 1.1, 1.4, 1.8, 2.2, 3.0, 5.0, 8.0)
     table = cf.write_closed_form(
-        tmp_path / "quadrant", cf.rings(radii), removed=3, npix=48, step=0.45
+        tmp_path / "quadrant", cf.rings(radii), removed=3, npix=78, step=0.28
     )
     source = np.array([3.3, 1.45])
     check_optics(
@@ -226,7 +227,7 @@ def test_marks_where_an_image_ends(tmp_path, optic):
 
 @pytest.mark.parametrize("kind", ["radial", "quadrant"])
 def test_even_sky_is_the_delivered_map(tmp_path, kind):
-    """Fails if the noise of a map, its unit or the sky beyond the cells is wrong.
+    """Fails if the noise of a map, its unit or the sky beyond the lattice is wrong.
 
     A part that changes sign through the center is noise for either symmetry. The cubic
     spline of the samples is right to 2e-3 where the transmission bends most, and moved
@@ -311,33 +312,37 @@ def test_average_in_another_band(tmp_path):
         TableOptics(table, band=Band(500.0, 800.0))
 
 
-def test_cells(tmp_path, optic):
-    """Fails if ordinary light marks an image, or a cell that is cut off does not.
+def test_own_lattice(tmp_path, optic):
+    """Fails if ordinary light marks an image, or a point that is cut off does not.
 
-    The square ends within a cell of the last source, 8 lambda/D out. Its images are
-    moved by up to that much on a stamp of 10, so they cover 1.5 lambda/D about the
-    axis. On a wider grid the marks must be those of the contract, which adds up the
-    marks of every cell. So must they without an image on the axis, where the cells
-    inside the first offset have no place. A single cell renders with ringing below
-    zero, which a point clips: 3e-6 of the peak.
+    The square ends within a point of the last source, 8 lambda/D out, and light may
+    come from 1.75 lambda/D inside it. Its images are moved by up to that much on a
+    stamp of 10, so they cover 1.5 lambda/D about the axis. On a wider grid the marks
+    must be those of the contract, which adds up the marks of every point. So must they
+    without an image on the axis, where the points inside the first offset have no
+    place. A single point renders with ringing below zero, which a point clips: 1e-6 of
+    the peak at this point, and up to 2e-5 at others of this table.
     """
     grid = PixelGrid.regular((5, 5), LOD / 2, "arcsec")
-    cells = optic.cells(grid)
-    half = float(np.max(cells.coordinates()[0])) / LOD
+    lattice = optic.lattice(grid)
+    half = float(np.max(lattice.grid.coordinates()[0])) / LOD
     assert 8 / np.sqrt(2) - 0.25 < half <= 8 / np.sqrt(2)
-    light = jnp.ones((1, *cells.shape))
+    assert lattice.room_arcsec / LOD == pytest.approx(half - 1.75)
+    assert lattice.cutoff == pytest.approx(1 / LOD)
+    assert 1e-3 < lattice.error < 1.1e-3
+    light = jnp.ones((1, *lattice.grid.shape))
     assert not np.any(optic.apply(light, NODE, grid).status)
 
     offsets = (0.9, 1.4, 2.0, 3.0, 5.0)
     table = cf.write_closed_form(
-        tmp_path / "yip", offsets, npix=26, step=0.45, diameters_lod=(0.0, 0.1)
+        tmp_path / "yip", offsets, npix=48, step=0.25, diameters_lod=(0.0, 0.1)
     )
-    coarse = TableOptics(table)
+    other = TableOptics(table)
     grid = PixelGrid.regular((11, 13), 0.9 * LOD, "arcsec", center=(3.0, 2.0))
-    cells, pose = coarse.cells(grid), Pose([0.3 * LOD, 0.0])
-    light = jnp.zeros((1, *cells.shape)).at[0, 2, 9].set(1.0)
-    fast = coarse.apply(light, NODE, grid, pose=pose)
-    slow = AbstractOptics.apply(coarse, light, NODE, grid, pose=pose)
+    points, pose = other.lattice(grid).grid, Pose([0.3 * LOD, 0.0])
+    light = jnp.zeros((1, *points.shape)).at[0, 1, 8].set(1.0)
+    fast = other.apply(light, NODE, grid, pose=pose)
+    slow = AbstractOptics.apply(other, light, NODE, grid, pose=pose)
     np.testing.assert_array_equal(fast.status, slow.status)
     assert np.any(is_unknown(fast.status)) and not np.all(is_unknown(fast.status))
     known = ~np.asarray(is_unknown(fast.status))
@@ -347,29 +352,39 @@ def test_cells(tmp_path, optic):
     )
 
 
-def test_light_in_other_cells(optic):
-    """Fails if light in cells of the caller is rendered in the optic's own cells."""
+def test_light_on_another_lattice(optic):
+    """Fails if light on points of the caller is rendered on the optic's own points."""
     grid = PixelGrid.regular((6, 9), LOD / 2, "arcsec")
-    cells = PixelGrid.regular((1, 2), 0.7 * LOD, "arcsec", center=(-3.0, 0.0))
+    points = PixelGrid.regular((1, 2), 0.45 * LOD, "arcsec", center=(-5.0, 0.0))
+    lattice = Lattice(points, 1 / LOD, half=None)
     light = jnp.array([[[1.0, 3.0]]])
-    image = optic.apply(light, NODE, grid, cells=cells)
-    single = [optic.columns([x * LOD, 0.0], None, NODE, grid).data for x in (2.1, 2.8)]
+    image = optic.apply(light, NODE, grid, lattice=lattice)
+    at = (2.25, 2.7)
+    single = [optic.columns([x * LOD, 0.0], None, NODE, grid).data for x in at]
     expected = single[0] + 3 * single[1]
     np.testing.assert_allclose(
         image.data, expected, rtol=0, atol=ulps(128, expected.max())
     )
-    own = optic.cells(grid)
-    light = jnp.ones((1, *own.shape))
-    same = optic.apply(light, NODE, grid, cells=own)
+    own = optic.lattice(grid)
+    light = jnp.ones((1, *own.grid.shape))
+    same = optic.apply(light, NODE, grid, lattice=own)
     np.testing.assert_array_equal(same.data, optic.apply(light, NODE, grid).data)
 
 
+def test_refuse_points_too_far_apart(tmp_path):
+    """Fails if a table that cannot fill a lattice gives one."""
+    table = cf.write_closed_form(tmp_path / "yip", npix=44, step=0.45)
+    grid = PixelGrid.regular((4, 4), LOD, "arcsec")
+    with pytest.raises(ValueError, match=r"0.375 or less"):
+        TableOptics(table).lattice(grid)
+
+
 def test_refuse_a_long_sum(syn_coro_1d):
-    """Fails if one image scaled over a band streams its default cells for hours."""
+    """Fails if one image scaled over a band streams its own points for hours."""
     optic = TableOptics(syn_coro_1d, band=Band(500.0, 600.0))
     grid = PixelGrid.regular((4, 4), LOD, "arcsec")
-    light = jnp.ones((8, *optic.cells(grid).shape))
-    with pytest.raises(ValueError, match="single cells"):
+    light = jnp.ones((8, *optic.lattice(grid).grid.shape))
+    with pytest.raises(ValueError, match="single points"):
         optic.apply(light, jnp.linspace(500.0, 600.0, 8), grid)
 
 

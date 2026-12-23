@@ -1,5 +1,6 @@
 """A delivered coronagraph table as an optic: images of points, stars and the sky."""
 
+import math
 from dataclasses import replace
 
 import equinox as eqx
@@ -20,6 +21,7 @@ from optixstuff.light import (
     SOURCE_UNKNOWN,
     BandRule,
     Image,
+    Lattice,
     Pose,
     Wavefront,
 )
@@ -35,7 +37,14 @@ from .sampling import fraction_image
 from .scene import BlendSceneOperator
 
 _MAX_READS = 4096
-"""Most images of single cells that ``apply`` adds up: about 5 minutes on one core."""
+"""Most images of single points that ``apply`` adds up: about 5 minutes on one core."""
+
+_WIDEST_PITCH = 0.375
+"""Widest step of the native points, in shortest waves, that makes a lattice."""
+
+_BLEND_ERROR = 1e-3  # tol: accuracy, blend of delivered images between sources
+"""Largest error of the light of a source between delivered ones, as the lattice states
+it: up to 9e-4 at 1 to 3 lambda/D and 6e-6 at 14 on a public table."""
 
 _ROUND = 1e-6  # tol: algorithm, relative rounding of a distance in single precision
 
@@ -47,16 +56,16 @@ _DISK_WEIGHTS = np.array([2, 1, 1, 1, 1, 1, 1]) / 8
 """... with these weights."""
 
 
-class _Cells(eqx.Module):
-    """The optic's own cells, rendered at once.
+class _Own(eqx.Module):
+    """The points of the optic's own lattice, rendered at once.
 
     Attributes:
-        operator: Reads of all cells, gathered by stored image.
-        window: The part of the native grid that the images of all cells cover, as
+        operator: Reads of all points, gathered by stored image.
+        window: The part of the native grid that the images of all points cover, as
             (left, right, low, high) in lambda/D.
-        ends: The same for each cell whose image ends near it, shape (K, 4). A cell
+        ends: The same for each point whose image ends near it, shape (K, 4). A point
             without a place covers nothing.
-        at: Positions of these cells in arcsec, shape (K, 2).
+        at: Positions of these points in arcsec, shape (K, 2).
     """
 
     operator: BlendSceneOperator
@@ -129,7 +138,7 @@ class TableOptics(AbstractOptics):
     _first_offsets: tuple[float, float] = eqx.field(static=True)
     _sky: NativeImage
     _grid: PixelGrid = eqx.field(static=True)
-    _cells: _Cells | None
+    _own: _Own | None
 
     def __init__(self, table: Coronagraph, *, band: Band | None = None):
         """Bind a prepared package, on the host.
@@ -161,7 +170,7 @@ class TableOptics(AbstractOptics):
         self._sky = average_sky(table.sky_trans, table._offaxis_backend.type)
         native = self._place_cells()
         self._grid = native.to_arcsec(self._placed_nm or self.band.low_nm)
-        self._cells = self._gather_cells(native)
+        self._own = self._gather_own(native)
 
     def _check_samples(self, ratio):
         """Refuse a table that cannot be read as densities.
@@ -210,9 +219,9 @@ class TableOptics(AbstractOptics):
         )
 
     def _place_cells(self) -> PixelGrid:
-        """Return the largest square of native cells that the table can place.
+        """Return the largest square of native points that the table can place.
 
-        The images that a cell is read from must hold the source and its core.
+        The images that a point is read from must hold the source and its core.
         """
         backend, grid = self.table._offaxis_backend, self.table.scene_grid
         if not isinstance(backend, OffJAX):
@@ -237,10 +246,10 @@ class TableOptics(AbstractOptics):
                 backend.in_source_domain(x, y[:, None])
             ):
                 return square
-        raise ValueError("the table has no place for a cell at the axis")
+        raise ValueError("the table has no place for a point at the axis")
 
-    def _gather_cells(self, native) -> _Cells | None:
-        """Gather the reads of all cells, if one image serves every wavelength."""
+    def _gather_own(self, native) -> _Own | None:
+        """Gather the reads of all points, if one image serves every wavelength."""
         backend = self.table._offaxis_backend
         if self._placed_nm is None or not isinstance(backend, OffJAX):
             return None
@@ -257,21 +266,36 @@ class TableOptics(AbstractOptics):
         room = np.min([at.T - [left, low], [right, high] - at.T], axis=(0, 1))
         radius = float(self.support.radius_arcsec) * (1 + _ROUND)
         near = room * native.frame.lod_to_arcsec(self._placed_nm) <= radius
-        cells = np.stack([np.ravel(axis) for axis in self._grid.coordinates()], axis=1)
-        return _Cells(
+        points = np.stack([np.ravel(a) for a in self._grid.coordinates()], axis=1)
+        return _Own(
             BlendSceneOperator.from_backend(backend, native, mask=placed, _plan=plan),
             as_float_leaf([left.max(), right.min(), low.max(), high.min()]),
             as_float_leaf(ends[near]),
-            as_float_leaf(cells[near]),
+            as_float_leaf(points[near]),
         )
 
-    def cells(self, grid: PixelGrid) -> PixelGrid:
-        """Return the cells for extended light, on the axes of ``grid``.
+    def lattice(self, grid: PixelGrid) -> Lattice:
+        """Return the points for extended light, on the axes of ``grid``.
 
-        They are the largest square of native cells that the table can place, the same
-        for every grid. Light beyond them is not in an image, and nothing marks it.
+        They are the largest square of native points that the table can place, the same
+        for every grid. Light may come from its room, which ends a few points inside
+        it. Light beyond is not in an image, and nothing marks it. A table is no exact
+        optic: the lattice states an error of 1e-3.
+
+        Raises:
+            ValueError: If the native points are more than 0.375 of the shortest wave
+                apart, or too few to leave room.
         """
-        return replace(self._grid, orientation=grid.orientation)
+        points = replace(self._grid, orientation=grid.orientation)
+        cutoff = 1 / self.table.grid.frame.lod_to_arcsec(self._shortest_nm)
+        apart = float(np.hypot(*np.asarray(points.basis)).max() * cutoff)
+        if apart > _WIDEST_PITCH * (1 + _ROUND):
+            raise ValueError(
+                f"the points of this table are {apart:.3g} of its shortest wave apart, "
+                f"and extended light needs {_WIDEST_PITCH} or less"
+            )
+        half = math.ceil(4 / (1 - 2 * apart) * (1 - _ROUND))
+        return Lattice(points, cutoff, half, _BLEND_ERROR)
 
     def coarse(self, rule: BandRule, n: int) -> BandRule:
         """Return a rule with fewer nodes, a subset of ``rule`` for one wavelength."""
@@ -361,31 +385,36 @@ class TableOptics(AbstractOptics):
         grid: PixelGrid,
         wavefront: Wavefront | None = None,
         pose: Pose | None = None,
-        cells: PixelGrid | None = None,
+        lattice: Lattice | None = None,
     ) -> Image:
         """Return the image of a map of light, summed over the wavelengths.
 
-        In the optic's own cells, one image for all nodes is rendered at once, with the
-        light of the nodes added first. It keeps the small negative ringing that
-        ``columns`` clips at zero. Light in any other cells, or an image that is scaled
-        at each node, is added up cell by cell, at about 0.08 s for each cell and node,
-        and more than 4096 of them are refused.
+        On the optic's own lattice, one image for all nodes is rendered at once, with
+        the light of the nodes added first. It keeps the small negative ringing that
+        ``columns`` clips at zero. Light on any other points, or an image that is scaled
+        at each node, is added up point by point, at about 0.08 s for each point and
+        node, and more than 4096 of them are refused.
         """
         nodes = self._check_nodes(nodes_nm, grid, wavefront)
         light = as_float_leaf(light)
-        own = self.cells(grid)
-        given = () if cells is None or cells == own else (cells,)
-        if light.shape != (nodes.size, *(given or (own,))[0].shape):
-            raise ValueError("expected one light value per node and cell")
-        if given or self._cells is None:
+        own = replace(self._grid, orientation=grid.orientation)
+        given = ()
+        if lattice is not None:
+            lattice = self.accept_lattice(grid, lattice)
+            if lattice.grid != own:
+                given = (lattice,)
+        shape = given[0].grid.shape if given else own.shape
+        if light.shape != (nodes.size, *shape):
+            raise ValueError("expected one value per node and point of the lattice")
+        if given or self._own is None:
             count = light.size if self._placed_nm is None else light[0].size
             if count > _MAX_READS:
                 raise ValueError(
-                    f"apply would add up {count} images of single cells, more than "
-                    f"{_MAX_READS}: give fewer cells"
+                    f"apply would add up {count} images of single points, more than "
+                    f"{_MAX_READS}: give a lattice with fewer points"
                 )
             return super().apply(light, nodes, grid, wavefront, pose, *given)
-        scene, table = self._cells, self.table
+        scene, table = self._own, self.table
         native, _ = scene.operator.render(jnp.sum(light, axis=0), self._grid)
         native = fraction_image(native, table.grid, (), Measure.density("grid"))
 
@@ -393,8 +422,8 @@ class TableOptics(AbstractOptics):
             data, status = self._sample(native, nm, grid, pose)
             scale = table.grid.frame.lod_to_arcsec(nm)
 
-            def add_marks(words, cell):
-                ends, at = cell
+            def add_marks(words, point):
+                ends, at = point
                 cut = self._is_cut(ends, scale, grid, pose)
                 mark = self.mark_source(False, at, None, grid, pose)
                 return words | jnp.where(cut, mark, 0), None
@@ -417,8 +446,8 @@ class TableOptics(AbstractOptics):
         """Return the image of a sky that is equally bright everywhere.
 
         It is the delivered sky transmission, averaged over the symmetry of the table,
-        times the light per steradian. It includes the sky beyond the cells, so it is
-        not ``apply`` of the same light in every cell.
+        times the light per steradian. It includes the sky beyond the lattice, so it is
+        not ``apply`` of the same light on every point.
         """
         nodes = self._check_nodes(nodes_nm, grid, wavefront)
         light = as_float_leaf(light)
