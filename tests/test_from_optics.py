@@ -15,7 +15,7 @@ from astropy.io import fits
 from hwoutils.constants import arcsec2rad
 from optixstuff.grids import PixelGrid
 from optixstuff.light import Image, Lattice
-from optixstuff.optics import AbstractOptics
+from optixstuff.optics import AbstractOptics, Support
 from optixstuff.spectral import Band
 from optixstuff.toy_optics import ToyCoronagraph
 from scipy.integrate import quad
@@ -38,7 +38,7 @@ MAS = 1e-3
 class ClearPupil(AbstractOptics):
     """A round pupil of width D with nothing behind it: the Airy pattern."""
 
-    support: None = None
+    support: Support = Support(1e9, "all of the plane")
     diameter_m: None = None
 
     def columns(

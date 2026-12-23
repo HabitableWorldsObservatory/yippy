@@ -166,7 +166,7 @@ class TableOptics(AbstractOptics):
         # A star must stay clear of the axis even where an image is delivered on it.
         clear = np.min(radii), np.min(radii[radii > 0])
         self._first_offsets = tuple(float(r) * (1 - _ROUND) for r in clear)
-        self.support = self._estimate_support()
+        self.support = self._reach()
         self._sky = average_sky(table.sky_trans, table._offaxis_backend.type)
         native = self._place_cells()
         self._grid = native.to_arcsec(self._placed_nm or self.band.low_nm)
@@ -191,31 +191,13 @@ class TableOptics(AbstractOptics):
             if not can_reconstruct(np.hypot(*np.asarray(grid.basis)) * ratio):
                 raise ValueError("table pitch undersamples the pupil cutoff")
 
-    def _estimate_support(self) -> Support:
-        """Measure the light far from the outermost sources of the table."""
-        backend, package = self.table._offaxis_backend, self.table.package
-        nodes = np.asarray(package.offsets_xy_lod, dtype=float)
-        outer = np.ones(len(nodes), bool)
-        if isinstance(backend, OffJAX):
-            # A node on the edge of the domain leaves it when it moves outward.
-            outer = ~np.asarray(backend.in_source_domain(*(1.001 * nodes.T)))
-        grid = package.header.offaxis_psfs.pixel_grid()
-        x, y = (np.asarray(axis) for axis in grid.coordinates())
+    def _reach(self) -> Support:
+        """Four lambda/D, or half a delivered image's half-width if that is less."""
+        grid = self.table.package.header.offaxis_psfs.pixel_grid()
         radius = min(4.0, min(grid.shape) * grid.step / 4)
-        peak = max(
-            np.max(np.abs(image), where=np.hypot(x - u, y - v) > radius, initial=0.0)
-            for (u, v), image in zip(
-                nodes[outer], package.offaxis_psfs[outer], strict=True
-            )
-        )
-        red = self._placed_nm or self.band.high_nm
-        blue = self._placed_nm or self.band.low_nm
         return Support(
-            radius * grid.frame.lod_to_arcsec(red),
-            peak / grid.to_arcsec(blue).pixel_area,
-            f"Largest density beyond {radius:g} lambda/D from the source in the "
-            "delivered images of the outermost sources, for a source beyond them. "
-            "Their stamps may end far from the source.",
+            radius * grid.frame.lod_to_arcsec(self._placed_nm or self.band.high_nm),
+            f"{radius:g} lambda/D. The delivered images may end far from the source.",
         )
 
     def _place_cells(self) -> PixelGrid:
