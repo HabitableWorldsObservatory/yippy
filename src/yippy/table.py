@@ -284,8 +284,9 @@ class TableOptics(AbstractOptics):
 
         They are the largest square of native points that the table can place, the same
         for every grid. Light may come from its room, which ends a few points inside
-        it. Light beyond is not in an image, and nothing marks it. A table is no exact
-        optic: the lattice states an error of 1e-3.
+        it. Light from beyond is for the caller to add, with
+        :class:`~optixstuff.far_sky.FarSky`. A table is no exact optic: the lattice
+        states an error of 1e-3.
 
         Raises:
             ValueError: If the native points are more than 0.375 of the shortest wave
