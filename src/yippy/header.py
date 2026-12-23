@@ -261,6 +261,17 @@ class HeaderData:
                 "N_STAR",
                 "ZERNIKE",
                 "WFE",
+                # What the writer from an optic records about its package.
+                "HISTORY",
+                "WRITER",
+                "OPTDIG",
+                "ERRBOUND",
+                "ERRSRC",
+                "ERRSTAR",
+                "ERRSKY",
+                "CHROMERR",
+                "UNKNPIX",
+                "REACH",
             ]
         )
         header_keys = set(header.keys())
