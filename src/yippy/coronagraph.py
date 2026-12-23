@@ -259,7 +259,7 @@ class Coronagraph(AbstractTableCoronagraph):
     built_at: Stamps = eqx.field(static=True)
     _pupil_id: str | None = eqx.field(static=True)
     interpolation_info: object = eqx.field(static=True)
-    bandpass: Band | None
+    bandpass: Band | None = eqx.field(static=True)
     band_averaged: bool = eqx.field(static=True)
     _offaxis_backend: object
     _stellar_ln_interp: _StellarLogSpline

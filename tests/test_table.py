@@ -52,6 +52,13 @@ def optic(radial):
     return TableOptics(radial)
 
 
+def test_every_leaf_of_a_table_is_an_array(tmp_path):
+    """Fails if the band of a table is a leaf: its exposures could not be stacked."""
+    optic = TableOptics(cf.write_closed_form(tmp_path / "band", band_nm=(475.0, 525.0)))
+    assert optic.table.bandpass == Band(475.0, 525.0)
+    assert all(eqx.is_array(leaf) for leaf in jax.tree.leaves(optic))
+
+
 @pytest.mark.medium(reason="compiled optical contract including forward and reverse AD")
 def test_shared_contract(tmp_path):
     """Fails if a pose moves the source on the mask or a star is not made of points.
