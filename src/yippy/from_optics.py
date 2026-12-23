@@ -39,6 +39,9 @@ _MARGIN = 4.0
 _DARK = 1e-30
 """Least value of a stored sample: the reader takes the logarithm of a star's image."""
 
+_NO_LIGHT = 1e-12  # tol: physical, a peak below what any mask leaves of a star
+"""Largest peak per pixel of a star's image that is taken for rounding."""
+
 _CLOSEST = 0.04
 """Closest rings and angles that are laid, in lambda/D."""
 
@@ -382,7 +385,8 @@ def _star_images(views, lod, largest_lod, error):
     diameters = list(largest_lod * np.array([0, 1 / 32, 1 / 8, 1 / 4, 1 / 2, 3 / 4, 1]))
 
     def image(diameter):
-        return views.image(0.0, 0.0, float(diameter * lod)).astype(float)
+        data = views.image(0.0, 0.0, float(diameter * lod))
+        return data.astype(np.float64)  # precision-ok: PREC-3 spline fit on the host
 
     for _ in range(_ROUNDS):
         stack = np.log(np.stack([image(d) for d in diameters]))
@@ -393,7 +397,7 @@ def _star_images(views, lod, largest_lod, error):
             truth = image(middle)
             value = np.max(np.abs(np.exp(spline(middle)) - truth)) / np.max(truth)
             # The images of the smallest stars are rounding and no light.
-            if np.max(truth) <= 1e-12:
+            if np.max(truth) <= _NO_LIGHT:
                 continue
             worst = max(worst, float(value))
             if value > error and outer - inner > largest_lod / 512:
@@ -525,7 +529,7 @@ def _measure(path, views, lod, reach, largest, rng):
     for diameter in largest * lod * rng.uniform(0.1, 1, 8):
         truth = views.image(0.0, 0.0, float(diameter))
         difference = np.abs(read(jnp.zeros(2), jnp.asarray(diameter)) - truth)
-        if np.max(truth) > 1e-12:
+        if np.max(truth) > _NO_LIGHT:
             star = max(star, float(np.max(difference) / np.max(truth)))
     return source, star
 
