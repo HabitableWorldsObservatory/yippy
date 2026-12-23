@@ -142,7 +142,10 @@ def _sky_map(sky_at, grid, blue, error, rng):
     def value(u, v):
         return float(sky_at(_at(u, v, step))[0, 0])
 
-    places = [(far * f, far * g) for f, g in ((0.03, 0.01), (0.1, 0.07), (0.4, 0.2))]
+    # The last two are far out, where the samples of a pupil can make a square of
+    # an optic that is round near its axis.
+    shares = ((0.03, 0.01), (0.1, 0.07), (0.4, 0.2), (0.9, 0.8), (1.0, 0.25))
+    places = [(far * f, far * g) for f, g in shares]
     mirrored = all(
         abs(value(u, v) - value(a * u, b * v)) <= error / 10
         for u, v in places

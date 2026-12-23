@@ -22,6 +22,7 @@ from scipy.integrate import quad
 from scipy.special import j0, j1
 
 from yippy import open_yip, write_optics
+from yippy.from_optics import _sky_map
 from yippy.table import TableOptics
 
 pytestmark = pytest.mark.float64_only(reason="an optic works in double precision")
@@ -227,3 +228,21 @@ def test_a_source_beyond_the_optic_is_refused(tmp_path):
     """The toy places sources to about 10 lambda/D of its blue edge."""
     with pytest.raises(ValueError, match="cannot place a source"):
         write_optics(tmp_path, _toy(), BAND, 14.0, 5 * MAS)
+
+
+def test_sky_round_near_its_axis_and_square_far_out_is_read():
+    """A map that only looks round near the axis is not read along one radius."""
+    grid = PixelGrid.regular((65, 65), 0.25, "arcsec")
+    far = 8.0
+
+    def square_far_out(places):
+        x, y = (np.asarray(axis) for axis in places.regular_axes())
+        return 0.6 - 0.2 * ((x / far) ** 8 + (y[:, None] / far) ** 8)
+
+    rng = np.random.default_rng(1)
+    sky, worst, round_ = _sky_map(square_far_out, grid, 1.0, 0.02, rng)
+    x, _ = (np.asarray(axis) for axis in grid.regular_axes())
+    assert not round_
+    assert worst <= 0.02
+    assert np.abs(sky - square_far_out(grid)).max() <= 0.02
+    assert x[-1] == far
