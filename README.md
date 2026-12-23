@@ -251,6 +251,45 @@ worth, from coronagraphs with a closed form:
   an average over about 1000 random skies would. That is an inference, and no header
   says how a map was made.
 
+## A package from an optic
+
+`yippy.write_optics` is the other direction: it writes the five files from any
+`optixstuff.AbstractOptics`, a live propagation as well as a table.
+
+```python notest
+from optixstuff.spectral import Band
+from yippy import write_optics
+
+write_optics(
+    "my_yip",
+    optics,               # any AbstractOptics
+    Band(525.0, 575.0),   # nm, inside the optic's band
+    reach_lod=32.0,       # farthest source, lambda/D of the center of the band
+    star_arcsec=0.01,     # largest diameter of a star
+)
+```
+
+It asks the optic only for `columns`, `uniform` and `lattice`. The offsets, pixels and
+diameters follow from `error` (0.02 unless given): the largest error of the reader for
+a source over the largest peak of an image, for a star over the peak of its image, and
+for the sky in transmission. It checks between the offsets with the reader itself,
+reads the finished package back through `TableOptics`, and refuses if it is beyond
+the error. The errors are bounds at the places that it checked; elsewhere the reader
+was within them on the optics of the tests.
+
+- **Layout.** An optic with two mirrors gets a quadrant, any other a full table. One
+  line of sources is used only where the reader reads it right off its axis, as for a
+  clear pupil. The reader moves the images of a line and does not turn them, so a
+  round coronagraph needs a quadrant too.
+- **Band.** One image, the flat average over the band, at its center. `CHROMERR` says
+  how far the edges of the band are from it at the same places in lambda/D.
+- **Not in the format.** Images are per light on the entrance pupil. Mirror and filter
+  losses, the mirror area and the throughput without mask are not in them. The
+  wavefront is the optic's own.
+- **In the header.** `WRITER`, `OPTDIG` (digest of the optic), `ERRBOUND`, `ERRSRC`,
+  `ERRSTAR`, `ERRSKY`, `CHROMERR`, `REACH`, and `UNKNPIX`, the largest value of a
+  pixel that the optic calls unknown.
+
 ## Performance records
 
 `coro.curves(rule)` returns an `optixstuff.PerformanceCurves` containing
