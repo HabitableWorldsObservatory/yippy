@@ -274,6 +274,18 @@ class TableOptics(AbstractOptics):
             as_float_leaf(points[near]),
         )
 
+    def lod_arcsec(self, wavelength_nm: float) -> float:
+        """Return one lambda/D of the package's diameter, in arcsec."""
+        return float(self.table.grid.frame.lod_to_arcsec(wavelength_nm))
+
+    @property
+    def varies_with_wavelength(self) -> bool:
+        """Whether a band is read at more than one scale.
+
+        A package with one picture for its band shows it at every wavelength.
+        """
+        return self._placed_nm is None
+
     def lattice(self, grid: PixelGrid) -> Lattice:
         """Return the points for extended light, on the axes of ``grid``.
 
@@ -462,7 +474,11 @@ class TableOptics(AbstractOptics):
     def _check_nodes(self, nodes_nm, grid, wavefront):
         """Return the nodes, from which an image must be made for the check to run."""
         if wavefront is not None:
-            raise ValueError("a table cannot apply a wavefront")
+            raise ValueError(
+                "a table cannot apply a wavefront. A mirror command or the drift of a "
+                "telescope needs optics that take one; a telescope that holds still is "
+                "one without a drift"
+            )
         if grid.unit != "arcsec":
             raise ValueError("expected an arcsec grid")
         nodes = as_float_leaf(nodes_nm)

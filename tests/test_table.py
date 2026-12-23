@@ -17,6 +17,7 @@ from optixstuff.light import (
     BandRule,
     Lattice,
     Pose,
+    Wavefront,
     is_unknown,
 )
 from optixstuff.optics import AbstractOptics
@@ -287,6 +288,11 @@ def test_one_wavelength_and_scaling(syn_coro_1d):
     )
     rule = BandRule([500.0, 600.0], [45.0, 55.0], Band(500.0, 600.0))
     assert np.all(np.isin(alone.coarse(rule, 1).nodes_nm, rule.nodes_nm))
+    # A rule needs nodes for a table whose image moves with the wavelength only.
+    assert scaled.varies_with_wavelength and not alone.varies_with_wavelength
+    assert scaled.lod_arcsec(600.0) == pytest.approx(1.2 * scaled.lod_arcsec(500.0))
+    with pytest.raises(ValueError, match="telescope that holds still"):
+        alone.columns(jnp.zeros(2), 0.1 * LOD, NODE, grid, Wavefront((), []))
 
 
 def test_average_in_another_band(tmp_path):
