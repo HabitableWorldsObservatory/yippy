@@ -562,7 +562,9 @@ def write_optics(
             Otherwise it is found from the optic.
         inscribed_diameter_m: Inscribed diameter of the pupil, for the mirror area.
             The diameter if not given.
-        obscured: Obscured share of the mirror area. Zero if not given.
+        obscured: Obscured share of the mirror area. If not given, one minus the
+            optic's ``open_share``; the header says nothing of it if the optic does
+            not.
 
     Returns:
         The folder.
@@ -577,6 +579,9 @@ def write_optics(
     rng = np.random.default_rng(0)
     diameter_m = diameter_m or _diameter_m(optics, band)
     center = band.center_nm
+    if obscured is None and (share := optics.open_share) is not None:
+        # A sampled edge of a clear pupil may give a share a little above one.
+        obscured = max(1.0 - float(share), 0.0)
     lod = float(center * 1e-9 / diameter_m / arcsec2rad)
     step_lod = _STEP * band.low_nm / center
     size = 2 * int(np.ceil((reach_lod + _MARGIN) / step_lod))
@@ -587,7 +592,7 @@ def write_optics(
         inscribed_diameter_m=inscribed_diameter_m or diameter_m,
         low_nm=band.low_nm,
         high_nm=band.high_nm,
-        obscured=0.0 if obscured is None else obscured,
+        obscured=obscured,
         jitter_mas=0.0,
         n_wavelengths=len(nodes),
         n_pointings=1,
@@ -650,7 +655,7 @@ def write_optics(
         if inscribed_diameter_m is None:
             header["HISTORY"] = "D_INSC was not given and is D."
         if obscured is None:
-            header["HISTORY"] = "OBSCURED was not given and is zero."
+            header["HISTORY"] = "OBSCURED was not given, and the optic does not say it."
         return header
 
     with TemporaryDirectory() as folder:

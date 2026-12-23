@@ -39,6 +39,7 @@ class ClearPupil(AbstractOptics):
     """A round pupil of width D with nothing behind it: the Airy pattern."""
 
     support: None = None
+    diameter_m: None = None
 
     def columns(
         self, offset_arcsec, diameter_arcsec, nodes_nm, grid, wavefront=None, pose=None
@@ -118,6 +119,9 @@ def test_clear_pupil_keeps_its_closed_forms(clear, record_property):
     center's lambda/D is the mean of 1 - J0^2 - J1^2 at pi r center/lambda.
     """
     path, optic = clear
+    # This optic cannot say its open share, so the header says nothing of it.
+    assert "OBSCURED" not in fits.getheader(path / "offax_psf.fits")
+    assert optic.open_share is None
     bound = fits.getheader(path / "offax_psf.fits")["ERRBOUND"]
     step = 0.02 * LOD
     grid = PixelGrid.regular((72, 72), step, "arcsec")
@@ -174,6 +178,8 @@ def test_round_trip_of_the_toy_is_within_the_stated_error(toy, record_property):
     bound = header["ERRBOUND"]
     assert header["WRITER"].startswith("yippy") and header["OPTDIG"]
     optics = _toy()
+    assert header["OBSCURED"] == 0.0
+    assert optic.open_share == 1.0 and optic.diameter_m == optics.diameter_m
     peak = fits.getdata(path / "offax_psf.fits").max()
     size = fits.getheader(path / "offax_psf.fits")["NAXIS1"]
     grid = PixelGrid.regular((size, size), header["PIXSCALE"] * LOD, "arcsec")

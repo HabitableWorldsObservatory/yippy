@@ -274,6 +274,17 @@ class TableOptics(AbstractOptics):
             as_float_leaf(points[near]),
         )
 
+    @property
+    def diameter_m(self) -> float:
+        """Diameter in m that the package is drawn for, that of its frame."""
+        return self.table.grid.frame.diameter_m
+
+    @property
+    def open_share(self) -> float | None:
+        """Share of the disk that the header calls open, or None if it does not say."""
+        obscured = self.table.package.header.offaxis_psfs.obscured
+        return None if obscured is None else 1.0 - float(obscured)
+
     def lod_arcsec(self, wavelength_nm: float) -> float:
         """Return one lambda/D of the package's diameter, in arcsec."""
         return float(self.table.grid.frame.lod_to_arcsec(wavelength_nm))
