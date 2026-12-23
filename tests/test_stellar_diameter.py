@@ -1,6 +1,7 @@
 """Finite-diameter Images retain the backend's diameter dependence and JAX support."""
 
-import equinox as eqx
+import copy
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -35,14 +36,18 @@ def test_yippy_diameter_forwarding(cached_diameter_coro):
     )
 
 
+def _of_band(coronagraph, band):
+    """The same tables, said to be of another band, which is no value of the tree."""
+    other = copy.copy(coronagraph)
+    object.__setattr__(other, "bandpass", band)
+    return other
+
+
 def test_multiband_forwards_diameter(cached_diameter_coro):
     """Exact image dispatch; monochromatic records ignore wavelength."""
     c = cached_diameter_coro
     mb = MultiBandCoronagraph(
-        [
-            eqx.tree_at(lambda m: m.bandpass, c, band, is_leaf=lambda x: x is None)
-            for band in (Band(450, 550), Band(800, 900))
-        ]
+        [_of_band(c, band) for band in (Band(450, 550), Band(800, 900))]
     )
     for wl in (500.0, 850.0):
         np.testing.assert_array_equal(
