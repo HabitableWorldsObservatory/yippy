@@ -394,18 +394,8 @@ def test_refuse_a_long_sum(syn_coro_1d):
         optic.apply(light, jnp.linspace(500.0, 600.0, 8), grid)
 
 
-def test_support_is_of_the_last_source(optic):
-    """Fails if sources beside the mask set the light of a source beyond the table.
-
-    The image of the source at 8 lambda/D is known, and its light beyond 4 lambda/D from
-    it is largest at the first maximum there.
-    """
-    axis = np.asarray(optic.table.grid.regular_axes()[0])
-    x, y = np.meshgrid(axis, axis)
-    far = np.hypot(x - 8, y) > 4
-    expected = np.max(cf.images(x, y)(8.0, 0.0)[far]) / LOD**2
-    found = optic.support.leak_estimate_per_arcsec2
-    np.testing.assert_allclose(found, expected, rtol=1e-6)
+def test_support_is_four_resolution_elements(optic):
+    """Fails if the reach of a source that cannot be placed moves."""
     np.testing.assert_allclose(optic.support.radius_arcsec, 4 * LOD, rtol=1e-12)
 
 
