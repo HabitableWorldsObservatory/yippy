@@ -139,7 +139,7 @@ the manifest, but nothing reads their value.
 | `storage_dtype` | string | yes | `float32` or `float64`. Must equal the dtype of the PSF cube. |
 | `accumulation_dtype` | string | no | Carried. |
 | `spectral_sampling` | object | yes | `node_count` (equals the number of planes), `shortest_contributing_m` (equals the smallest plane value), `campaign_sampling_min_m` (number or null, the key must be present), optional `kind`, `band_edges_m`, `band_ready`. |
-| `legacy_package_path` | string | for `Coronagraph` | Directory with the stellar and sky products. |
+| `legacy_package_path` | string | for `prepare()` | Directory with the stellar and sky products. |
 | `training_coordinates_path` | string | yes | The training CSV. |
 | `planes` | list | yes | Wavelength planes, see Planes. |
 | `mirror_checks` | list | quadrant: yes | Independent negative-position records. |
@@ -423,9 +423,9 @@ tools write and read:
 `legacy-yip/` is optional. When present it holds a separately identified comparison
 copy of the planet products in the older YIP conventions, with wavelength headers in
 microns, and a short `README.txt` that says so. Its images and offsets equal the
-delivered arrays. It is never used for sinc reads. `Coronagraph` reads stellar and sky
+delivered arrays. It is never used for sinc reads. `prepare()` reads stellar and sky
 products from the directory named by `legacy_package_path`, so a complete YIP
-package must live there when the object is constructed.
+package must live there.
 
 ## Annotated example
 
