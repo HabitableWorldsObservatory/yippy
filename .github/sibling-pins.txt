@@ -2,6 +2,6 @@
 # Each pins the sibling's release head; delete a pin once PyPI carries that version.
 hwoutils @ git+https://github.com/CoreySpohn/hwoutils@c605c51dcee044550e7c4aea3c659ef568574ab1
 orbix @ git+https://github.com/CoreySpohn/orbix@075dc1183cb4699ce1a40adba4ae9cb506a15b70
-optixstuff @ git+https://github.com/CoreySpohn/optixstuff@d6c90ca36c26447863330358ee77a6917454f801
-sinchole @ git+https://github.com/CoreySpohn/sinchole@bdaa7e1891982c30bed40a858d3743fb62089f3d
+optixstuff @ git+https://github.com/CoreySpohn/optixstuff@910c7f36da70c57273e538cc80de33d45a12348b
+sinchole @ git+https://github.com/CoreySpohn/sinchole@97f4216e85e6d8263873b7dd1bc33c64ff201bb3
 priorities @ git+https://github.com/CoreySpohn/priorities@59e517e2cbd8a451c7f505433fb2d2a6aa5651f9
