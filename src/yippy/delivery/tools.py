@@ -470,7 +470,7 @@ def plan(
     ]
     if check_layout == "cell":
         try:
-            points = plan_cell_checks(cells, spacing, kind, limit)
+            points = plan_cell_checks(spacing, limit, kind)
         except ValueError as error:
             raise SincToolsError(str(error)) from error
     else:
