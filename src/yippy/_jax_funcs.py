@@ -1,21 +1,11 @@
 """JAX functions for image processing operations."""
 
 import jax.numpy as jnp
+from hwoutils.numerics import safe_hypot
 from hwoutils.precision import like
 from jax import lax
 
 from ._layout import LayoutKind
-
-
-def _safe_hypot(x, y):
-    """Return ``sqrt(x**2 + y**2)`` with a finite derivative at the origin.
-
-    The value is unchanged; at the origin the radius has a cusp and the
-    derivative is taken as zero instead of NaN.
-    """
-    origin = (x == 0) & (y == 0)
-    radius = jnp.hypot(jnp.where(origin, 1.0, x), y)
-    return jnp.where(origin, 0.0, radius)
 
 
 def clamp_to_radius(x, y, radius):
@@ -36,7 +26,7 @@ def clamp_to_radius(x, y, radius):
         A tuple ``(x, y)`` of the scaled coordinates, each with the shape of
         the input.
     """
-    r = _safe_hypot(x, y)
+    r = safe_hypot(x, y)
     outside = r > radius
     one = like(1, r)
     scale = jnp.where(outside, radius / jnp.where(outside, r, one), one)
@@ -143,10 +133,10 @@ def read_plan(x, y, step, offsets, layout, blend):
     if layout != LayoutKind.FULL:
         # Not abs, which has no slope on an axis.
         x, y = jnp.where(x < 0, -x, x), jnp.where(y < 0, -y, y)
-    at_x, at_y = (_safe_hypot(x, y), 0) if layout == LayoutKind.RADIAL else (x, y)
+    at_x, at_y = (safe_hypot(x, y), 0) if layout == LayoutKind.RADIAL else (x, y)
     # The radius is a square root that vanishes at the origin, so it goes
-    # through _safe_hypot to keep the gradient finite there.
-    radius = _safe_hypot(at_x, at_y)
+    # through safe_hypot to keep the gradient finite there.
+    radius = safe_hypot(at_x, at_y)
     angle = jnp.arctan2(at_y, jnp.where(radius == 0, like(1, at_x), at_x))
     inds, weights = blend(radius, angle)
 

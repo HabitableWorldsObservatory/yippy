@@ -16,7 +16,8 @@ import astropy.units as u
 import jax.numpy as jnp
 import numpy as np
 from astropy.io import fits
-from hwoutils.constants import m2nm, rad2arcsec
+from hwoutils.constants import deg2arcsec, m2nm, mas2arcsec, rad2arcsec
+from hwoutils.provenance import file_sha256
 from optixstuff.grids import Frame, Measure, PixelGrid
 from sinchole.admission import (
     MIRROR_TOLERANCE,
@@ -55,22 +56,6 @@ _PREMISES = (
     "source_independent_normalization",
     "source_independent_spectral_weights",
 )
-
-
-def file_sha256(path):
-    """Hash a file in bounded blocks without retaining a second cube.
-
-    Args:
-        path: File to hash.
-
-    Returns:
-        Hex SHA-256 digest of the file.
-    """
-    digest = hashlib.sha256()
-    with Path(path).open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 @dataclass(frozen=True)
@@ -211,9 +196,12 @@ def _header_checks(header, manifest, plane, tolerance_lod):
         match = re.search(r"\b(arcsec|mas|deg|rad)\b", comment)
         if match is None:
             raise ValueError("Unknown PIXSCALE angular unit")
-        factor = {"arcsec": 1.0, "mas": 0.001, "deg": 3600.0, "rad": rad2arcsec}[
-            match[1]
-        ]
+        factor = {
+            "arcsec": 1.0,
+            "mas": mas2arcsec,
+            "deg": deg2arcsec,
+            "rad": rad2arcsec,
+        }[match[1]]
         actual_pitch = (actual_pitch * factor) / angular_arcsec
     _agree(actual_pitch, pitch, "PIXSCALE", tolerance_lod)
     _agree(

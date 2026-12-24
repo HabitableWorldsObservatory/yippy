@@ -13,7 +13,7 @@ from pathlib import Path
 
 import astropy.io.fits as pyfits
 import numpy as np
-from hwoutils.constants import arcsec2rad
+from hwoutils.constants import arcsec2rad, um2nm
 from hwoutils.map_coordinates import map_coordinates
 from optixstuff.apertures import Circular
 from optixstuff.grids import Frame, Image, Measure, PixelGrid
@@ -312,7 +312,7 @@ def export_exosims(
     directory.mkdir(parents=True, exist_ok=True)
 
     header = pyfits.Header()
-    header["LAMBDA"] = (nm * 1e-3, "Wavelength in micrometers")
+    header["LAMBDA"] = (nm / um2nm, "Wavelength in micrometers")
     header["D"] = (optics.diameter_m, "Telescope diameter in meters")
     header["OBSCURED"] = (obscured, "Obscuration fraction")
     header["UNITS"] = (units, "Angular units")
@@ -320,7 +320,7 @@ def export_exosims(
     header["LEAKRULE"] = ("aperture_ring_mean", "Stellar leakage averaging rule")
     header["RADLOD"] = (aperture_radius_lod, "Aperture radius in lambda/D")
     if width_nm is not None:
-        header["DELTALAM"] = (width_nm * 1e-3, "Bandpass width in micrometers")
+        header["DELTALAM"] = (width_nm / um2nm, "Bandpass width in micrometers")
 
     pixels = np.pi * aperture_radius_lod**2 / pitch**2
     files = {

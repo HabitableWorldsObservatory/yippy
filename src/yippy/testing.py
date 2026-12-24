@@ -1,6 +1,7 @@
 """Serialize caller-supplied synthetic coronagraph data for tests."""
 
 import numpy as np
+from hwoutils.quadrature import gauss_legendre_rule
 
 from .writer import write_yip
 
@@ -19,8 +20,7 @@ def _disk_average(psf_at, diameter_lod, n_radial, n_azimuth):
     """
     if diameter_lod == 0.0:
         return np.asarray(psf_at(0.0, 0.0), dtype=np.float64)
-    nodes, weights = np.polynomial.legendre.leggauss(n_radial)
-    v, w = 0.5 * (nodes + 1.0), 0.5 * weights
+    v, w = gauss_legendre_rule(0, 1, n_radial)
     theta = 2.0 * np.pi * np.arange(n_azimuth) / n_azimuth
     radius = 0.5 * diameter_lod * np.sqrt(v)
     total = 0.0
