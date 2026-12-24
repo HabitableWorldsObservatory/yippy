@@ -166,7 +166,23 @@ class HeaderData:
             "deg": u.deg,
             "mas": u.mas,
             "pm": u.pm,
+            "uas": u.uas,
+            "angstrom": u.AA,
+            "angstroms": u.AA,
+            "meters": u.m,
         }
+
+        # A unit in square brackets, as FITS writes it, is read by astropy.
+        bracket = re.search(r"\[([^\]]+)\]", comment)
+        name = bracket[1].strip() if bracket else ""
+        if name and name.lower() not in unit_patterns:
+            try:
+                unit = u.Unit(name)
+            except ValueError:
+                unit = None
+            if unit is not None and unit.is_equivalent(default_unit):
+                logger.debug(f'Extracted {unit} from "{comment}" for {key}')
+                return unit
 
         # Match for patterns that look like compound units, e.g., "mas/pixel"
         compound_unit_pattern = r"\b(\w+)/(\w+)\b"
