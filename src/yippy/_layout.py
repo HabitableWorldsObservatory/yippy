@@ -33,11 +33,10 @@ def _mirror_axis(offsets, images, axis):
         The places and images with the mirrored ones inserted first.
     """
     nearest = np.min(offsets[:, axis])
-    along = np.unique(offsets[:, 1 - axis])
-    mirrored = np.empty((len(along), 2), offsets.dtype)
+    selected = offsets[:, axis] == nearest
+    mirrored = offsets[selected].copy()
     mirrored[:, axis] = -nearest
-    mirrored[:, 1 - axis] = along
-    flipped = np.flip(images[offsets[:, axis] == nearest], axis=2 - axis)
+    flipped = np.flip(images[selected], axis=2 - axis)
     return np.insert(offsets, 0, mirrored, 0), np.insert(images, 0, flipped, 0)
 
 
@@ -67,6 +66,11 @@ def complete_layout(images, offsets, grid):
             " probably need a 90 degree rotation, and no product exists to verify it."
         )
     if len(y) == 1:
+        if y[0] != 0:
+            raise ValueError("A radial table must lie on the x axis")
+        if x[-1] <= 0:
+            offsets = -offsets
+            images = images[:, :, ::-1]
         layout = LayoutKind.RADIAL
     elif np.min(offsets) >= 0:
         layout = LayoutKind.QUARTER

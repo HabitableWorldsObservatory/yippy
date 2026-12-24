@@ -5,6 +5,8 @@ closed forms, and the toy coronagraph of ``optixstuff``, which removes a star on
 axis and is not round.
 """
 
+from dataclasses import replace
+
 import equinox as eqx
 import ineedvalidation as vv
 import jax
@@ -79,6 +81,19 @@ class ClearPupil(AbstractOptics):
         """Return a few points, for their cutoff."""
         cutoff = D / (BAND.low_nm * 1e-9) * arcsec2rad
         return Lattice(PixelGrid.regular((41, 41), 0.25 / cutoff, "arcsec"), cutoff, 10)
+
+
+class RingedSky(ClearPupil):
+    """The clear pupil with a narrow dark ring in its sky, 0.02 deep."""
+
+    def uniform(self, light, nodes_nm, grid, wavefront=None, pose=None):
+        """Return the sky with the ring."""
+        even = super().uniform(light, nodes_nm, grid, wavefront, pose)
+        return replace(even, data=even.data * _ring(*grid.coordinates()))
+
+
+def _ring(x, y):
+    return 1 - 0.02 * jnp.exp(-(((jnp.hypot(x, y) / LOD - 3.05) / 0.12) ** 2))
 
 
 def _toy():
@@ -230,6 +245,23 @@ def test_an_optic_without_a_band_must_be_given_its_diameter(tmp_path):
 
 
 @pytest.mark.slow(reason="writing a package asks an optic for hundreds of images")
+@pytest.mark.slow(reason="writing a package asks an optic for hundreds of images")
+def test_the_sky_error_is_that_of_the_written_pixels(tmp_path):
+    """The header has to say how far the sky in the file is from that of the optic.
+
+    The map is drawn through places 0.4 lambda/D apart and tried at 24 others. The
+    ring lies between them: the file is off by 0.011, and the 24 say a quarter of it.
+    """
+    path = write_optics(tmp_path, RingedSky(), BAND, 4.0, 5 * MAS, diameter_m=D)
+    stored, header = fits.getdata(path / "sky_trans.fits", header=True)
+    said = fits.getheader(path / "offax_psf.fits")["ERRSKY"]
+    at = (np.arange(len(stored)) - (len(stored) - 1) / 2) * header["PIXSCALE"] * LOD
+    x, y = np.meshgrid(at, at)
+    off = np.abs(stored - np.asarray(_ring(x, y)))[np.hypot(x, y) <= 4 * LOD].max()
+    assert off > 0.01
+    assert said == pytest.approx(off, rel=0.01)
+
+
 def test_a_source_beyond_the_optic_is_refused(tmp_path):
     """The toy places sources to about 10 lambda/D of its blue edge."""
     with pytest.raises(ValueError, match="cannot place a source"):

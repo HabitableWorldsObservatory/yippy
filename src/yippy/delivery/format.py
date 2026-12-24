@@ -556,6 +556,8 @@ def load_delivery(root, manifest, options, *, package=None):
                 ) from err
     _validate_check_positions(manifest, canonical_origin, spacing, size)
     for record in manifest.get("checks", []):
+        if record["plane_id"] != plane["id"]:
+            continue
         reference = record.get("local_peak_reference")
         if reference is not None and not (0 < reference / conversion < np.inf):
             raise ValueError("DATA_INVALID: unrepresentable local_peak_reference")

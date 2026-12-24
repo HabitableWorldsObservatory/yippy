@@ -236,7 +236,7 @@ class DeliveryBackend(eqx.Module):
             The PSF image of the source in photon fractions on the native detector grid.
         """
         result = self.create_psf_with_info(x_lod, y_lod)
-        if self.reader is not None and not is_traced(result.accepted):
+        if not is_traced(result.accepted):
             require_read(result)
         cells = self.measure == Measure.integral()
         image = Image(

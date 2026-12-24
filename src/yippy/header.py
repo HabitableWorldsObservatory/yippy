@@ -295,6 +295,10 @@ class HeaderData:
         def number(key, default_unit, unit):
             return HeaderData.get_header_value(header, key, default_unit, unit)
 
+        scale = header.comments["PIXSCALE"] if "PIXSCALE" in header else ""
+        angle = re.search(r"\b(?:arcsec|mas|uas|deg|arcmin|rad)\b", scale, re.I)
+        if angle and not re.search(r"/\s*D\b", scale):
+            raise ValueError("PIXSCALE must be in lambda/D per pixel")
         return HeaderData(
             simple=header.get("SIMPLE", False) in (True, "T"),
             bitpix=int(header.get("BITPIX", 0)),
