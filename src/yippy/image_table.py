@@ -23,14 +23,8 @@ from .sampling import density_image
 
 def _declared_band(points, stars):
     """Return the band of a flat average, or None, from headers that must agree."""
-
-    def edges_nm(header):
-        return tuple(
-            None if edge is None else float(edge.to_value("nm"))
-            for edge in (header.minlam, header.maxlam)
-        )
-
-    edges, stellar = edges_nm(points), edges_nm(stars)
+    edges = points.minlam_nm, points.maxlam_nm
+    stellar = stars.minlam_nm, stars.maxlam_nm
     if edges == stellar == (None, None):
         return None
     if (

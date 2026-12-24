@@ -78,9 +78,21 @@ def test_each_file_is_read_once(tmp_path, monkeypatch):
 
 
 def test_header_facts(tmp_path):
-    """Fails if a length in another unit, or a pupil's name, is lost on the way."""
+    """Fails if a length in another unit, or a pupil's name, is lost on the way.
+
+    A card that names no unit is in its default one: um for wavelengths, m for D.
+    """
     cards = {
-        name: {"D": (600.0, "diameter in cm"), "PUPIL_ID": "A"}
+        name: {
+            "D": (600.0, "diameter in cm"),
+            "PUPIL_ID": "A",
+            "LAMBDA": (0.5, "no unit"),
+            "MINLAM": (0.5, "no unit"),
+            "MAXLAM": (500.0, "nm"),
+            "D_INSC": (5.0, "no unit"),
+            "JITTER": (1.5, "mas"),
+            "WFE": (0.25, "nm"),
+        }
         for name in ("offaxis_psfs", "stellar_intensity", "sky_transmission")
     }
     fixture = write_synthetic_yip(
@@ -89,6 +101,12 @@ def test_header_facts(tmp_path):
     copy = open_yip(write_yip(tmp_path / "copy", open_yip(fixture.path)))
     table = copy.prepare()
     assert table.grid.frame.diameter_m == 6.0
+    header = table.header
+    assert header.diameter_m == 6.0 and header.diameter_inscribed_m == 5.0
+    assert header.pixscale_lod == 0.25 and header.maxlam_nm == 500.0
+    assert header.lambda0_nm == pytest.approx(500.0, rel=1e-12)
+    assert header.minlam_nm == pytest.approx(500.0, rel=1e-12)
+    assert header.jitter_mas == 1.5 and header.wfe_pm == pytest.approx(250.0)
     assert table.header.pupil_id == "A" and table.name == "copy"
     assert lod_inscribed_to_circumscribed(5.0, table.grid.frame, 5.0) == 6.0
     assert yip_header(table.grid, pupil_id="N")["PUPIL_ID"] == "N"
