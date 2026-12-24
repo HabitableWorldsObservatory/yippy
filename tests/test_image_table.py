@@ -14,6 +14,8 @@ from scipy.interpolate import CubicSpline, PchipInterpolator
 from synthetic_yip import write_synthetic_yip
 
 from yippy import open_yip
+from yippy._jax_funcs import _safe_hypot
+from yippy._layout import complete_layout
 from yippy._points import PointImages
 from yippy._stars import StarImages
 from yippy.scene import BlendSceneOperator
@@ -197,10 +199,26 @@ def test_a_quadrant_without_its_axes_is_mirrored(axis):
     image = cf.images(*(np.asarray(v) for v in grid.coordinates()))
     offsets = np.stack(np.meshgrid([0.5, 1.5, 2.5], [0.5, 1.5, 2.5]), -1).reshape(-1, 2)
     stored = np.stack([image(*at) for at in offsets]) * grid.pixel_area
+    # The transverse coordinates of the mirrored stamps must follow image order.
+    offsets, stored = offsets[::-1], stored[::-1]
     at = np.roll([1.3, 0.0], axis)
     read = np.asarray(PointImages(stored, offsets, grid).image(*at).data)
     even = np.flip(read, axis=axis)
     np.testing.assert_allclose(read, even, rtol=0, atol=1e-3 * read.max())
+
+
+def test_negative_radial_offsets_and_extreme_distances():
+    """Reflection sends a left-hand source and its image to the right together."""
+    grid = PixelGrid.focal(8, 0.25, cf.FRAME)
+    data = np.arange(128).reshape(2, 8, 8)
+    _, images, offsets = complete_layout(
+        data, np.array([[0.0, 0.0], [-1.0, 0.0]]), grid
+    )
+    np.testing.assert_array_equal(offsets[:, 0], [0.0, 1.0])
+    np.testing.assert_array_equal(images[1], data[1, :, ::-1])
+    for x in (1e20, 1e-25):
+        np.testing.assert_array_equal(_safe_hypot(jnp.float32(x), 0.0), np.float32(x))
+    assert jax.grad(_safe_hypot)(0.0, 0.0) == 0.0
 
 
 def test_another_table_of_one_shape_compiles_nothing(tmp_path, table_2d):

@@ -251,6 +251,7 @@ def test_plan_cli_writes_files(tmp_path, capsys):
             "--lambda-min",
             "1e-6",
             "--support",
+            "0.5",
             "1",
             "--limit",
             "4.18",
@@ -260,6 +261,7 @@ def test_plan_cli_writes_files(tmp_path, capsys):
         ]
     )
     assert code == 0
+    assert "rho 0.7600" in capsys.readouterr().out
     assert len(rows_of(tmp_path / "starter_training.csv")) == 837
     summary = json.loads((tmp_path / "plan.json").read_text())
     assert summary["source_spacing_lod"] == [0.38, 0.38]

@@ -11,7 +11,8 @@ from hwoutils.precision import like
 from optixstuff.grids import Image, PixelGrid, can_reconstruct
 from optixstuff.spectral import Band, same_wavelength
 
-from ._points import PointImages
+from ._layout import LayoutKind
+from ._points import PointImages, blend_window
 from ._sky_trans import sky_transmission_image
 from ._stars import StarImages
 from .delivery.backend import DeliveryBackend
@@ -144,10 +145,9 @@ class ImageTable(eqx.Module):
             )
         if grids[0].shape[0] != grids[0].shape[1]:
             raise ValueError(f"PSF must be square, got shape {grids[0].shape}")
-        ratio = 1.0
-        if self.band is not None:
-            ratio = frame.reference_wavelength_nm / self.band.low_nm
-        for grid in grids:
+        for grid, part in zip(grids, parts, strict=True):
+            low = part.minlam_nm
+            ratio = 1.0 if low is None else frame.reference_wavelength_nm / low
             if not can_reconstruct(np.hypot(*np.asarray(grid.basis)) * ratio):
                 raise ValueError("table pitch undersamples the pupil cutoff")
 
@@ -174,6 +174,16 @@ class ImageTable(eqx.Module):
             read = points.create_psf_with_info(x_lod, y_lod)
             data = jnp.where(read.accepted, read.intensity, like(0, read.intensity))
             window = jnp.array([-jnp.inf, jnp.inf, -jnp.inf, jnp.inf])
+            if points.blend is not None:
+                bounds = blend_window(
+                    self.grid,
+                    points.blend_offsets,
+                    LayoutKind.FULL,
+                    points.blend,
+                    x_lod,
+                    y_lod,
+                )
+                window = jnp.where(read.selected_backend == 0, bounds, window)
             return density_image(data, self.grid), read.accepted, window
         inside = points.in_source_domain(x_lod, y_lod)
         at = jnp.where(inside, x_lod, 0.0), jnp.where(inside, y_lod, 0.0)

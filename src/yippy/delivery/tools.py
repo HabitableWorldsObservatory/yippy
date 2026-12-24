@@ -111,7 +111,7 @@ class ValidationReport:
             key: (list(value) if isinstance(value, tuple) else value)
             for key, value in self.__dict__.items()
         }
-        return json.loads(json.dumps(out, default=float, allow_nan=True))
+        return json.loads(json.dumps(out, default=float), parse_constant=lambda _: None)
 
     def summary(self):
         """Return the printed pass or fail summary.
@@ -612,7 +612,7 @@ def main(argv=None):
         print(f"error: {error}", file=sys.stderr)
         return 2
     print(
-        f"spacing {result.spacing_lod} lambda0/D, rho {result.rho[0]:.4f}, "
+        f"spacing {result.spacing_lod} lambda0/D, rho {max(result.rho):.4f}, "
         f"{result.nodes_xy[0]} x {result.nodes_xy[1]} nodes "
         f"({len(result.training)} training), {len(result.checks)} checks, "
         f"{len(result.mirror_checks)} mirror checks"

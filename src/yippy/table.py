@@ -350,7 +350,9 @@ class TableOptics(AbstractOptics):
                 size = diameter / scale
                 spread = _safe_hypot(size, np.sqrt(8) * distance)
                 centered = within(spread, delivered[0], delivered[-1])
-                clear = distance - size / 2 >= self._first_offsets[1]
+                clear = (spread > delivered[-1]) & (
+                    distance - size / 2 >= self._first_offsets[1]
+                )
 
                 def read_star():
                     nearest = jnp.clip(spread, delivered[0], delivered[-1])

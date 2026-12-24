@@ -143,25 +143,33 @@ def _measure(
     nodes = np.array([wavelength_nm])
     circle = _Circle(grid, radius_lod, wavelength_nm, lod)
 
+    x, y = (np.asarray(axis) / lod for axis in grid.coordinates())
+
     def density(offset, diameter):
-        """The image of a source as light per lod^2, or None if there is none."""
+        """The image of a source as light per lod^2, and where it is unknown.
+
+        The image is None if it is unknown in the circle around the source.
+        """
         image = optics.columns(offset, diameter, nodes, grid)
         column, row = (round(float(v)) for v in grid.unit_to_pixel(*offset))
         inside = 0 <= row < grid.shape[0] and 0 <= column < grid.shape[1]
-        status = np.asarray(image.status).reshape(grid.shape)
-        if not inside or is_unknown(status[row, column]):
-            return None
-        return np.asarray(image.data, dtype=float).reshape(grid.shape) * lod**2
+        unknown = np.asarray(is_unknown(image.status)).reshape(grid.shape)
+        near = np.hypot(x - offset[0] / lod, y - offset[1] / lod) <= radius_lod
+        if not inside or np.any(unknown & near):
+            return None, unknown
+        data = np.asarray(image.data, dtype=float).reshape(grid.shape) * lod**2
+        return data, unknown
 
-    star = density([0.0, 0.0], diameter_arcsec)
+    star, unknown = density([0.0, 0.0], diameter_arcsec)
     if star is None:
         raise ValueError("the optic has no image of this star")
-    star = circle.map(star)
+    star, dark = circle.map(star), np.hypot(x, y)[unknown]
     throughput = np.full(separations.size, np.nan)
     leakage = np.empty(separations.size)
     for i, s in enumerate(separations):
-        planet = density([s * lod, 0.0], None)
-        if planet is None:
+        planet, _ = density([s * lod, 0.0], None)
+        # The light of the star is averaged over circles all around it.
+        if planet is None or np.any(np.abs(dark - s) <= radius_lod):
             if not default:
                 raise ValueError(
                     f"the optic has no image of a source at {s:g} lambda/D"
@@ -178,18 +186,26 @@ def _measure(
     # A sky of 1 per arcsec^2 gives the transmission itself.
     sky = optics.uniform(np.array([arcsec2rad**-2]), nodes, sky_grid)
     transmission = np.asarray(sky.data, dtype=float).reshape(sky_grid.shape)
-    radii, means, counts = radial_profile(
-        Image(transmission, sky_grid, (), Measure.density("grid"), "transmission")
-    )
-    held = np.asarray(counts) > 0
+    valid = ~np.asarray(is_unknown(sky.status)).reshape(sky_grid.shape)
+    valid &= np.isfinite(transmission)
+
+    def profile(data):
+        return radial_profile(
+            Image(data, sky_grid, (), Measure.density("grid"), "transmission")
+        )
+
+    radii, means, counts = profile(np.where(valid, transmission, 0.0))
+    _, fraction, _ = profile(valid.astype(transmission.dtype))
+    held = (np.asarray(counts) > 0) & (np.asarray(fraction) > 0)
+    if not np.any(held):
+        raise ValueError("unknown sky transmission")
+    means = np.asarray(means)[held] / np.asarray(fraction)[held]
     sky_pitch = sky_grid.step / lod
     curves = {
         "throughput": throughput,
         "leakage": leakage,
         "core_area": np.full(separations.size, np.pi * radius_lod**2),
-        "occ_trans": np.interp(
-            separations * lod, np.asarray(radii)[held], np.asarray(means)[held]
-        ),
+        "occ_trans": np.interp(separations * lod, np.asarray(radii)[held], means),
     }
     return separations, curves, wavelength_nm, pitch, sky_pitch
 
@@ -205,6 +221,8 @@ def _inner_working_angle(separations, throughput):
     ):
         if low == half:
             return float(left)
+        if high == half:
+            return float(right)
         if (low - half) * (high - half) < 0:
             return root_scalar(lambda s: fit(s) - half, bracket=(left, right)).root
     return float(separations[0])
@@ -391,11 +409,13 @@ def export_ayo_csv(
     Raises:
         ValueError: The optic has no image of a source at a separation.
     """
+    if not np.isfinite(ppf) or ppf <= 0:
+        raise ValueError("ppf must be finite and positive")
     default = separations_lod is None
     if default:
         separations_lod = np.arange(
             separation_min_lod,
-            separation_max_lod + separation_step_lod / 2,
+            separation_max_lod + 1e-9 * separation_step_lod,
             separation_step_lod,
         )
         if isinstance(optics, TableOptics):
