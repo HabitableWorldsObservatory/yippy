@@ -8,6 +8,7 @@ from astropy.io import fits
 from synthetic_yip import write_synthetic_yip
 
 from yippy import lod_inscribed_to_circumscribed, open_yip, write_yip
+from yippy.header import HeaderData
 from yippy.schema import PRODUCT_FILES
 from yippy.writer import yip_header
 
@@ -78,9 +79,21 @@ def test_each_file_is_read_once(tmp_path, monkeypatch):
 
 
 def test_header_facts(tmp_path):
-    """Fails if a length in another unit, or a pupil's name, is lost on the way."""
+    """Fails if a length in another unit, or a pupil's name, is lost on the way.
+
+    A card that names no unit is in its default one: um for wavelengths, m for D.
+    """
     cards = {
-        name: {"D": (600.0, "diameter in cm"), "PUPIL_ID": "A"}
+        name: {
+            "D": (600.0, "diameter in cm"),
+            "PUPIL_ID": "A",
+            "LAMBDA": (0.5, "no unit"),
+            "MINLAM": (0.5, "no unit"),
+            "MAXLAM": (500.0, "nm"),
+            "D_INSC": (5.0, "no unit"),
+            "JITTER": (1.5, "mas"),
+            "WFE": (0.25, "nm"),
+        }
         for name in ("offaxis_psfs", "stellar_intensity", "sky_transmission")
     }
     fixture = write_synthetic_yip(
@@ -89,8 +102,43 @@ def test_header_facts(tmp_path):
     copy = open_yip(write_yip(tmp_path / "copy", open_yip(fixture.path)))
     table = copy.prepare()
     assert table.grid.frame.diameter_m == 6.0
+    header = table.header
+    assert header.diameter_m == 6.0 and header.diameter_inscribed_m == 5.0
+    assert header.pixscale_lod == 0.25 and header.maxlam_nm == 500.0
+    assert header.lambda0_nm == pytest.approx(500.0, rel=1e-12)
+    assert header.minlam_nm == pytest.approx(500.0, rel=1e-12)
+    assert header.jitter_mas == 1.5 and header.wfe_pm == pytest.approx(250.0)
     assert table.header.pupil_id == "A" and table.name == "copy"
     assert lod_inscribed_to_circumscribed(5.0, table.grid.frame, 5.0) == 6.0
     assert yip_header(table.grid, pupil_id="N")["PUPIL_ID"] == "N"
     with pytest.raises(ValueError, match="non-empty"):
         yip_header(table.grid, pupil_id="")
+
+
+@pytest.mark.parametrize(
+    ("card", "value", "comment", "field", "due"),
+    [
+        ("LAMBDA", 5500.0, "[Angstrom] central wavelength", "lambda0_nm", 550.0),
+        ("LAMBDA", 5500.0, "central wavelength, Angstrom", "lambda0_nm", 550.0),
+        ("LAMBDA", 5.5e-7, "[m]", "lambda0_nm", 550.0),
+        ("JITTER", 300.0, "[uas]", "jitter_mas", 0.3),
+        ("WFE", 0.012, "[nm]", "wfe_pm", 12.0),
+        ("D", 7.2, "[meters]", "diameter_m", 7.2),
+        ("LAMBDA", 0.55, "central wavelength", "lambda0_nm", 550.0),
+    ],
+)
+def test_the_unit_of_a_card_is_the_one_that_it_states(card, value, comment, field, due):
+    """Fails if a unit is passed over and the default takes its place.
+
+    Read as micrometers, 5500 Angstrom would be 5.5 mm. The last card states none.
+    """
+    header = fits.Header([(card, value, comment)])
+    read = getattr(HeaderData.from_fits_header(header), field)
+    np.testing.assert_allclose(read, due, rtol=1e-12)
+
+
+def test_a_card_in_an_unknown_unit_is_refused():
+    """Fails if a unit that nobody knows is taken for the default."""
+    header = fits.Header([("LAMBDA", 0.55, "[furlogs]")])
+    with pytest.raises(ValueError, match="furlogs"):
+        HeaderData.from_fits_header(header)

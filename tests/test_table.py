@@ -1,5 +1,8 @@
 """A delivered table as an optic: units, marks, and which image serves which light."""
 
+import os
+import subprocess
+import sys
 from dataclasses import replace
 
 import closed_form as cf
@@ -9,6 +12,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from hwoutils.constants import arcsec2rad
+from hwoutils.files import difference, load, save
 from hwoutils.testing import ulps
 from optixstuff.grids import Image, Measure, PixelGrid, SkyOrientation
 from optixstuff.light import (
@@ -48,6 +52,37 @@ def radial(tmp_path_factory):
 def optic(radial):
     """The closed form along one axis as an optic."""
     return TableOptics(radial)
+
+
+_IMAGE_OF_A_FILE = """
+import sys
+from hwoutils.files import load, save
+optic, offset, diameter, nodes, grid = load(sys.argv[1])
+save(sys.argv[2], (optic, optic.columns(offset, diameter, nodes, grid)))
+"""
+
+
+@pytest.mark.medium(reason="starts a second interpreter")
+def test_a_file_holds_the_optic(table_2d, tmp_path):
+    """Fails if a delivered coronagraph cannot be written, or another process differs.
+
+    The other process has to read the same optic and make the same image from it.
+    """
+    optic = TableOptics(table_2d)
+    grid = table_2d.grid.to_arcsec(500.0)
+    call = (optic, LOD * jnp.array([-2.7, 1.2]), 0.1 * LOD, NODE, grid)
+    save(tmp_path / "optic.fit", call)
+    x64 = str(int(jax.config.jax_enable_x64))
+    subprocess.run(
+        [sys.executable, "-c", _IMAGE_OF_A_FILE, "optic.fit", "image.fit"],
+        cwd=tmp_path,
+        env=os.environ | {"JAX_ENABLE_X64": x64},
+        check=True,
+        timeout=300,
+    )
+    other, image = load(tmp_path / "image.fit")
+    assert difference(optic, other) is None
+    assert difference(image, optic.columns(*call[1:])) is None
 
 
 def test_every_leaf_of_a_table_is_an_array(tmp_path):

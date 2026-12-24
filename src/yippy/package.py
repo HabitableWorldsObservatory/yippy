@@ -157,10 +157,10 @@ class YIPPackage:
 
     @cached_property
     def header(self):
-        """Unit-aware image headers, each with its own pixel grid.
+        """Image headers in plain numbers, each with its own pixel grid.
 
         Returns:
-            Headers of the three image products, each with units attached.
+            Headers of the three image products.
         """
         manifest = self._manifest
         offaxis = self.fits_header("offaxis_psfs")

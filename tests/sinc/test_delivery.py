@@ -183,8 +183,8 @@ def test_product_selection(tmp_path):
     assert chosen.grid.frame.diameter_convention == "inscribed"
     np.testing.assert_array_equal(package.offaxis_psfs / 0.25**2, chosen.nodes)
     np.testing.assert_array_equal(package.offsets_xy_lod, chosen.offsets)
-    assert chosen.header.pixscale.value == 0.25
-    np.testing.assert_allclose(chosen.header.lambda0.to_value("nm"), 500.0, atol=1e-12)
+    assert chosen.header.pixscale_lod == 0.25
+    np.testing.assert_allclose(chosen.header.lambda0_nm, 500.0, atol=1e-12)
     again = load_delivery(
         copied.source.path,
         copied._manifest,
@@ -350,7 +350,7 @@ def test_header_explicit_angular_units(tmp_path, unit):
             hdus[0].header["PIXSCALE"] = (values[unit], unit + "/pixel" if unit else "")
     m["planes"][0]["psf_sha256"] = file_sha256(tmp_path / "nodes.fits")
     save_manifest(tmp_path, m)
-    assert load_delivery(tmp_path, m, SincOptions()).header.pixscale.value == 0.25
+    assert load_delivery(tmp_path, m, SincOptions()).header.pixscale_lod == 0.25
 
 
 @pytest.mark.parametrize("unit", ["deg/pixel", "furlongs"])

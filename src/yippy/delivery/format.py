@@ -17,7 +17,6 @@ import jax.numpy as jnp
 import numpy as np
 from astropy.io import fits
 from hwoutils.constants import m2nm, rad2arcsec
-from lod_unit import lod
 from optixstuff.grids import Frame, Measure, PixelGrid
 from sinchole.admission import (
     MIRROR_TOLERANCE,
@@ -195,8 +194,7 @@ def _header_checks(header, manifest, plane, tolerance_lod):
     ):
         if key not in header:
             raise ValueError(f"Missing FITS {key}")
-        unit = HeaderData.extract_unit(header.comments[key], u.m, key)
-        actual = (float(header[key]) * unit).to_value(u.m)
+        actual = HeaderData.get_header_value(header, key, u.m, u.m)
         _agree(actual, float(expected), key, 8 * np.spacing(float(expected)))
     if header.get("N_LAM") != 1:
         raise ValueError("Conflicting FITS N_LAM for monochromatic product")
@@ -291,13 +289,13 @@ def delivery_header(header, manifest, plane):
         parsed,
         pupil_id=declared if declared is not None else parsed.pupil_id,
         sample_kind=manifest["sample_kind"],
-        pixscale=float(manifest["pixel_scale_lod_xy"][0]) * lod / u.pix,
-        lambda0=float(manifest["lambda0_m"]) * m2nm * u.nm,
+        pixscale_lod=float(manifest["pixel_scale_lod_xy"][0]),
+        lambda0_nm=float(manifest["lambda0_m"]) * m2nm,
         diameter_convention=manifest.get("diameter_convention") or "circumscribed",
         coordinate_model=manifest.get("coordinate_model") or "paraxial_entrance_tilt",
-        diameter=float(manifest["diameter_m"]) * u.m,
-        minlam=float(plane["wavelength_m"]) * u.m,
-        maxlam=float(plane["wavelength_m"]) * u.m,
+        diameter_m=float(manifest["diameter_m"]),
+        minlam_nm=float(plane["wavelength_m"]) * m2nm,
+        maxlam_nm=float(plane["wavelength_m"]) * m2nm,
     )
 
 
