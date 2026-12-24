@@ -274,15 +274,6 @@ class OffAx:
         )
         return self.pixel_scale_lod
 
-    @property
-    def max_offset_in_image(self):
-        """Return the positive source extent of the detector stamp.
-
-        Returns:
-            The offset in lambda/D.
-        """
-        return self.psf_shape[0] / 2 * u.pix * self.pixel_scale_lod
-
     def get_psf_by_offset_idx(self, x_idx: int, y_idx: int) -> Image | None:
         """Get PSF at the given offset indices.
 

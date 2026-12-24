@@ -1,193 +1,356 @@
-"""Export the shared performance record to EXOSIMS FITS and AYO CSV files."""
+"""Write EXOSIMS FITS files and AYO CSV files from the images of an optic.
 
-from __future__ import annotations
+Both exports ask the optic for images and measure them here, so they take a
+``TableOptics`` or any other optic. At each separation the throughput is the light of a
+point at ``(separation, 0)`` inside a circle about it. The leakage is the light of a
+centered star inside the same circle, averaged over position angle. The sky transmission
+is the radial mean of the image of an even sky.
+"""
 
 import csv
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import astropy.io.fits as pyfits
-import astropy.units as u
 import numpy as np
+from hwoutils.constants import arcsec2rad
+from hwoutils.map_coordinates import map_coordinates
+from optixstuff.apertures import Circular
+from optixstuff.grids import Frame, Image, Measure, PixelGrid
+from optixstuff.light import is_unknown
+from optixstuff.radial import radial_profile
+from scipy.interpolate import PchipInterpolator
+from scipy.optimize import root_scalar
+from scipy.signal import fftconvolve
 
 from .logger import logger
+from .table import TableOptics
 
-if TYPE_CHECKING:
-    from .coronagraph import Coronagraph
+_PITCH_LOD = 0.25
+"""Pitch of the images of an optic that has no pixels of its own, in lambda/D."""
+
+_FINER = 8
+"""Points for each pixel, on each side, of the map of the light inside a circle."""
+
+_ARC_LOD = 0.25
+"""Largest step along a ring, in lambda/D."""
 
 
-def _smallest_diameter(record):
-    """The smallest stellar diameter a record tabulates in lambda/D, or None."""
-    diameters = record.stellar_diameters_lod
-    return None if diameters is None else float(diameters[0])
+class _Circle:
+    """The light inside a circle about any place of a map of light.
+
+    The map is band limited, so its Fourier series reads it on ``_FINER`` points for
+    each pixel, and the circle weighs each point by the share of its cell inside.
+    """
+
+    def __init__(self, grid, radius_lod, wavelength_nm, lod):
+        """Prepare the points and the weights of a circle for the maps of a grid."""
+        pitch = grid.step / lod
+        self.step = pitch / _FINER
+        x, y = (np.asarray(axis, dtype=float) / lod for axis in grid.coordinates())
+        self.x0 = x[0, 0] - pitch / 2 + self.step / 2
+        self.y0 = y[0, 0] - pitch / 2 + self.step / 2
+        offset = (1 / _FINER - 1) / 2
+        # Rows of the discrete Fourier transform read at the centers of the fine cells.
+        self.by, self.bx = (
+            np.exp(
+                2j
+                * np.pi
+                * np.outer(np.arange(n * _FINER) / _FINER + offset, np.fft.fftfreq(n))
+            )
+            / n
+            for n in grid.shape
+        )
+        half = int(np.ceil(radius_lod / self.step)) + 1
+        frame = grid.frame
+        small = PixelGrid.regular(
+            (2 * half + 1, 2 * half + 1),
+            self.step * lod,
+            "arcsec",
+            frame=frame,
+        )
+        weights = Circular(radius_lod).weights_on(
+            small, np.array([half, half], dtype=float), wavelength_nm=wavelength_nm
+        )
+        self.weights = np.asarray(weights.weights, dtype=float) * self.step**2
+        self.pitch = pitch
+
+    def map(self, density):
+        """The light inside the circle about each point of a density per lod^2."""
+        fine = np.real(self.by @ np.fft.fft2(density) @ self.bx.T)
+        return fftconvolve(fine, self.weights, mode="same")
+
+    def at(self, circles, x, y):
+        """Read such a map at places in lambda/D."""
+        coords = np.stack([(y - self.y0) / self.step, (x - self.x0) / self.step])
+        return np.asarray(
+            map_coordinates(circles, coords, order=3, mode="constant", cval=0.0),
+            dtype=float,
+        )
+
+
+def _images(optics, wavelength_nm, separations_lod):
+    """The grid of the images and the default separations of an optic."""
+    lod = optics.lod_arcsec(wavelength_nm)
+    if isinstance(optics, TableOptics):
+        grid = optics.table.grid.to_arcsec(wavelength_nm)
+        sky = optics.table.sky_trans.grid.to_arcsec(wavelength_nm)
+        if separations_lod is None:
+            x, y = np.asarray(optics.table.package.offsets_xy_lod, dtype=float).T
+            half = (min(grid.shape) - 1) / 2 * grid.step / lod
+            cut = y == y[np.argmin(np.abs(y))]
+            placed = (x >= optics._first_offsets[0]) & (x <= half)
+            separations_lod = np.unique(x[cut & placed])
+    elif separations_lod is None:
+        raise ValueError("give separations_lod for an optic that is not a table")
+    separations = np.asarray(separations_lod, dtype=float)
+    if not isinstance(optics, TableOptics):
+        half = separations.max() + 4.0
+        n = 2 * int(np.ceil(half / _PITCH_LOD)) + 1
+        frame = Frame(wavelength_nm, optics.diameter_m, "circumscribed")
+        grid = sky = PixelGrid.regular((n, n), _PITCH_LOD * lod, "arcsec", frame=frame)
+    return grid, sky, separations
+
+
+def _measure(
+    optics,
+    wavelength_nm,
+    separations_lod,
+    radius_lod,
+    diameter_arcsec,
+    *,
+    default=False,
+):
+    """Measure the images of an optic at separations, all in float64 on the host.
+
+    Returns:
+        The separations in lambda/D, a dict of the curves and the pitches in lambda/D
+        of the images and of the sky.
+    """
+    if wavelength_nm is None:
+        band = getattr(optics, "band", None)
+        if band is None:
+            raise ValueError("give the wavelength of an optic without a band")
+        wavelength_nm = band.center_nm
+    lod = optics.lod_arcsec(wavelength_nm)
+    default = default or separations_lod is None
+    grid, sky_grid, separations = _images(optics, wavelength_nm, separations_lod)
+    if diameter_arcsec is None:
+        diameter_arcsec = 0.0
+        if isinstance(optics, TableOptics):
+            smallest = np.asarray(optics.table.package.stellar_diameters_lod).min()
+            diameter_arcsec = float(smallest) * optics.lod_arcsec(wavelength_nm)
+    nodes = np.array([wavelength_nm])
+    circle = _Circle(grid, radius_lod, wavelength_nm, lod)
+
+    def density(offset, diameter):
+        """The image of a source as light per lod^2, or None if there is none."""
+        image = optics.columns(offset, diameter, nodes, grid)
+        column, row = (round(float(v)) for v in grid.unit_to_pixel(*offset))
+        inside = 0 <= row < grid.shape[0] and 0 <= column < grid.shape[1]
+        status = np.asarray(image.status).reshape(grid.shape)
+        if not inside or is_unknown(status[row, column]):
+            return None
+        return np.asarray(image.data, dtype=float).reshape(grid.shape) * lod**2
+
+    star = density([0.0, 0.0], diameter_arcsec)
+    if star is None:
+        raise ValueError("the optic has no image of this star")
+    star = circle.map(star)
+    throughput = np.full(separations.size, np.nan)
+    leakage = np.empty(separations.size)
+    for i, s in enumerate(separations):
+        planet = density([s * lod, 0.0], None)
+        if planet is None:
+            if not default:
+                raise ValueError(
+                    f"the optic has no image of a source at {s:g} lambda/D"
+                )
+            continue
+        light = circle.at(circle.map(planet), np.array([s]), np.zeros(1))[0]
+        throughput[i] = max(light, 0.0)
+        count = max(16, int(np.ceil(2 * np.pi * s / _ARC_LOD)))
+        angle = 2 * np.pi * np.arange(count) / count
+        leakage[i] = circle.at(star, s * np.cos(angle), s * np.sin(angle)).mean()
+    held = np.isfinite(throughput)
+    separations, throughput = separations[held], throughput[held]
+    leakage, pitch = leakage[held], circle.pitch
+    # A sky of 1 per arcsec^2 gives the transmission itself.
+    sky = optics.uniform(np.array([arcsec2rad**-2]), nodes, sky_grid)
+    transmission = np.asarray(sky.data, dtype=float).reshape(sky_grid.shape)
+    radii, means, counts = radial_profile(
+        Image(transmission, sky_grid, (), Measure.density("grid"), "transmission")
+    )
+    held = np.asarray(counts) > 0
+    sky_pitch = sky_grid.step / lod
+    curves = {
+        "throughput": throughput,
+        "leakage": leakage,
+        "core_area": np.full(separations.size, np.pi * radius_lod**2),
+        "occ_trans": np.interp(
+            separations * lod, np.asarray(radii)[held], np.asarray(means)[held]
+        ),
+    }
+    return separations, curves, wavelength_nm, pitch, sky_pitch
+
+
+def _inner_working_angle(separations, throughput):
+    """The first separation at which the throughput is half of its largest value."""
+    half = np.max(throughput) / 2
+    if len(separations) == 1:
+        return float(separations[0])
+    fit = PchipInterpolator(separations, throughput)
+    for left, right, low, high in zip(
+        separations[:-1], separations[1:], throughput[:-1], throughput[1:], strict=True
+    ):
+        if low == half:
+            return float(left)
+        if (low - half) * (high - half) < 0:
+            return root_scalar(lambda s: fit(s) - half, bracket=(left, right)).root
+    return float(separations[0])
+
+
+def _contrast(curves):
+    """The leakage over the throughput, and 1e20 where no light of a planet arrives."""
+    tau = curves["throughput"]
+    return np.where(tau > 0, curves["leakage"] / np.where(tau > 0, tau, 1.0), 1e20)
+
+
+def _refuse_dark(separations, leakage):
+    """Refuse a separation where the leakage of the star is not positive."""
+    bad = ~(np.isfinite(leakage) & (leakage > 0))
+    if np.any(bad):
+        raise ValueError(
+            "the export found nonpositive or nonfinite stellar leakage at "
+            f"separations (lambda/D) {separations[bad].tolist()}"
+        )
 
 
 def export_exosims(
-    coro: Coronagraph,
+    optics,
     units: str = "LAMBDA/D",
     *,
+    output_dir,
     separations_lod=None,
-    output_dir=None,
+    wavelength_nm: float | None = None,
+    aperture_radius_lod: float = 0.7,
+    stellar_diameter_arcsec: float | None = None,
+    name: str | None = None,
 ) -> dict:
-    """Write the selected record to output_dir (default: the package's exosims folder).
+    """Write the EXOSIMS files of an optic.
 
-    All performance quantities use the record's interpolation policy at the
-    requested separations (its knots by default). ``arcsec`` converts both
-    separation and aperture area. The EXOSIMS core-mean-intensity file retains
-    per-stellar-pixel flux fractions; LEAKRULE identifies the averaging rule.
-    The leakage and raw contrast are those of the smallest tabulated stellar
-    diameter, a point star for the shipped products.
-    Array extent is not an outer working angle and is not exported as one.
+    ``arcsec`` converts both separation and aperture area. The core-mean-intensity
+    file holds the mean stellar flux fraction per image pixel inside the circle. The
+    inner working angle is read between the separations of the files, so a few
+    separations give a coarse one. Array extent is not an outer working angle and is
+    not exported as one.
 
     Args:
-        coro: Coronagraph whose first prepared record is exported.
+        optics: A ``TableOptics``, or another optic that gives images.
         units: Angle units of the files, ``"LAMBDA/D"`` or ``"arcsec"``
             (case-insensitive).
-        separations_lod: Separations in lambda/D at which to evaluate; None uses the
-            knots of the record.
-        output_dir: Directory to write into; None uses the ``exosims`` folder of the
-            package.
+        output_dir: Directory to write into.
+        separations_lod: Separations in lambda/D. None, for a table, uses its offsets
+            along +x that lie on its images.
+        wavelength_nm: Wavelength in nm; None uses the center of the optic's band.
+        aperture_radius_lod: Radius of the photometric circle in lambda/D.
+        stellar_diameter_arcsec: Diameter of the star. None uses zero, or the smallest
+            diameter that a table holds.
+        name: Name of the system in ``specs.json``; None uses the folder of a table's
+            package, or the class of the optic.
 
     Returns:
         The ``specs.json`` content: pupil diameter in m, obscuration fraction and the
         starlight suppression system entry.
 
     Raises:
-        ValueError: The requested units are unsupported, or the stellar leakage is
-            nonpositive or nonfinite at a requested separation.
+        ValueError: The units are unsupported, the optic has no image of a source at
+            a separation, or the stellar leakage is not positive there.
     """
     if units.upper() not in ("LAMBDA/D", "ARCSEC"):
         raise ValueError("units must be 'LAMBDA/D' or 'arcsec'")
     units = "arcsec" if units.lower() == "arcsec" else "LAMBDA/D"
-    performance = coro._records[0]
-    point_star = _smallest_diameter(performance)
-    separations = np.asarray(
-        performance.separation_lod if separations_lod is None else separations_lod,
-        dtype=float,
+    separations, curves, nm, pitch, sky_pitch = _measure(
+        optics,
+        wavelength_nm,
+        separations_lod,
+        aperture_radius_lod,
+        stellar_diameter_arcsec,
     )
-    offaxis = coro.package.header.offaxis_psfs
-    arcsec_per_lod = float(
-        performance.frame.lod_to_arcsec(performance.frame.reference_wavelength_nm)
-    )
-    angle_scale = arcsec_per_lod if units == "arcsec" else 1.0
-
-    def pitch_in_export_lod(grid):
-        frame = grid.frame
-        native_arcsec_per_lod = frame.lod_to_arcsec(frame.reference_wavelength_nm)
-        return grid.step * (native_arcsec_per_lod / arcsec_per_lod)
-
-    offaxis_pitch_lod = pitch_in_export_lod(coro.grid)
-    stellar_pitch_lod = pitch_in_export_lod(coro.stellar_grid)
-    sky_pitch_lod = pitch_in_export_lod(coro.sky_trans.grid)
-
-    with np.errstate(over="ignore", invalid="ignore"):
-        leakage = np.asarray(
-            performance.evaluate("leakage_density_lod2", separations, point_star)
+    _refuse_dark(separations, curves["leakage"])
+    scale = optics.lod_arcsec(nm) if units == "arcsec" else 1.0
+    if optics.open_share is None:
+        raise ValueError("the optic does not say what share of its disk is open")
+    obscured = 1.0 - float(optics.open_share)
+    if name is None:
+        name = (
+            optics.table.package.source.path.name
+            if isinstance(optics, TableOptics)
+            else type(optics).__name__
         )
-        mean_intensity = leakage * stellar_pitch_lod**2
-    invalid = ~np.isfinite(mean_intensity) | (mean_intensity <= 0)
-
-    # The diameter evaluator floors dark profiles before taking their logarithms.
-    # Check the selected plane's measurements at knots and across dark intervals.
-    axis = np.asarray(performance.separation_lod)
-    point_leakage = np.asarray(performance.leakage_density_lod2[0])
-    knot = np.clip(
-        np.searchsorted(axis, separations, side="right") - 1, 0, len(axis) - 1
-    )
-    left = np.minimum(knot, max(len(axis) - 2, 0))
-    right = np.minimum(left + 1, len(axis) - 1)
-    bad_sample = ~np.isfinite(point_leakage) | (point_leakage <= 0)
-    invalid |= np.where(
-        separations == axis[knot],
-        bad_sample[knot],
-        bad_sample[left] & bad_sample[right],
-    )
-    if np.any(invalid):
-        offending = separations[invalid].tolist()
-        raise ValueError(
-            "EXOSIMS export found nonpositive or nonfinite stellar leakage at "
-            f"separations (lambda/D) {offending}"
-        )
-
-    output_separations = separations * angle_scale
-    exosims_dir = (
-        coro.package.source.path / "exosims" if output_dir is None else Path(output_dir)
-    )
-    exosims_dir.mkdir(parents=True, exist_ok=True)
+    band = getattr(optics, "band", None)
+    width_nm = band.width_nm if band is not None and band.width_nm else None
+    directory = Path(output_dir)
+    directory.mkdir(parents=True, exist_ok=True)
 
     header = pyfits.Header()
-    header["LAMBDA"] = (offaxis.lambda0.to_value(u.um), "Wavelength in micrometers")
-    header["D"] = (offaxis.diameter.to_value(u.m), "Telescope diameter in meters")
-    header["OBSCURED"] = (coro.header.obscured, "Obscuration fraction")
+    header["LAMBDA"] = (nm * 1e-3, "Wavelength in micrometers")
+    header["D"] = (optics.diameter_m, "Telescope diameter in meters")
+    header["OBSCURED"] = (obscured, "Obscuration fraction")
     header["UNITS"] = (units, "Angular units")
-    header["APERRULE"] = (type(performance.rule).__name__, "Photometric weighting rule")
-    header["LEAKRULE"] = (performance.leakage_rule, "Stellar leakage averaging rule")
-    if hasattr(performance.rule, "radius_lod"):
-        header["RADLOD"] = (performance.rule.radius_lod, "Aperture radius in lambda/D")
-        header["CENTRE"] = (
-            performance.rule.centre,
-            "Circular aperture centre convention",
-        )
-    if hasattr(performance.rule, "fraction"):
-        header["FRACPEAK"] = (performance.rule.fraction, "Fraction of peak intensity")
-    delta_lambda_nm = None
-    if offaxis.maxlam is not None and offaxis.minlam is not None:
-        bandwidth = offaxis.maxlam - offaxis.minlam
-        header["DELTALAM"] = (bandwidth.to_value(u.um), "Bandpass width in micrometers")
-        delta_lambda_nm = bandwidth.to_value(u.nm)
+    header["APERRULE"] = ("Circular", "Photometric weighting rule")
+    header["LEAKRULE"] = ("aperture_ring_mean", "Stellar leakage averaging rule")
+    header["RADLOD"] = (aperture_radius_lod, "Aperture radius in lambda/D")
+    if width_nm is not None:
+        header["DELTALAM"] = (width_nm * 1e-3, "Bandpass width in micrometers")
 
-    curves = {
-        "core_thruput": performance.evaluate("throughput", separations),
-        "core_area": np.asarray(performance.evaluate("core_area_lod2", separations))
-        * angle_scale**2,
-        "raw_contrast": performance.evaluate("raw_contrast", separations, point_star),
-        "core_mean_intensity": mean_intensity,
-        "occ_trans": coro.uniform_sky_response(separations),
+    pixels = np.pi * aperture_radius_lod**2 / pitch**2
+    files = {
+        "core_thruput": curves["throughput"],
+        "core_area": curves["core_area"] * scale**2,
+        "raw_contrast": _contrast(curves),
+        "core_mean_intensity": curves["leakage"] / pixels,
+        "occ_trans": curves["occ_trans"],
     }
-    pitches_lod = {"core_mean_intensity": stellar_pitch_lod, "occ_trans": sky_pitch_lod}
-    pitch_comment = f"Pixel pitch [{units}/pixel]"
-    for name, values in curves.items():
-        curve_header = header.copy()
-        curve_header["PIXSCALE"] = (
-            pitches_lod.get(name, offaxis_pitch_lod) * angle_scale,
-            pitch_comment,
-        )
-        if name == "core_mean_intensity":
-            curve_header["BUNIT"] = "stellar flux fraction/pixel"
-        elif name == "core_area":
-            curve_header["BUNIT"] = "arcsec2" if units == "arcsec" else "lod2"
+    for filename, values in files.items():
+        card = header.copy()
+        step = sky_pitch if filename == "occ_trans" else pitch
+        card["PIXSCALE"] = (step * scale, f"Pixel pitch [{units}/pixel]")
+        if filename == "core_mean_intensity":
+            card["BUNIT"] = "stellar flux fraction/pixel"
+        elif filename == "core_area":
+            card["BUNIT"] = "arcsec2" if units == "arcsec" else "lod2"
         pyfits.PrimaryHDU(
-            np.column_stack((output_separations, values)), header=curve_header
-        ).writeto(exosims_dir / f"{name}.fits", overwrite=True)
+            np.column_stack((separations * scale, values)), header=card
+        ).writeto(directory / f"{filename}.fits", overwrite=True)
 
     specs = {
-        "pupilDiam": offaxis.diameter.to_value(u.m),
-        "obscurFac": coro.header.obscured,
+        "pupilDiam": optics.diameter_m,
+        "obscurFac": obscured,
         "starlightSuppressionSystems": [
             {
-                "name": coro.package.source.path.name,
-                "lam": offaxis.lambda0.to_value(u.nm),
-                "deltaLam": delta_lambda_nm,
+                "name": name,
+                "lam": nm,
+                "deltaLam": width_nm,
                 "occ_trans": "occ_trans.fits",
                 "core_thruput": "core_thruput.fits",
                 "core_mean_intensity": "core_mean_intensity.fits",
-                "core_platescale": stellar_pitch_lod * angle_scale,
+                "core_platescale": pitch * scale,
                 "core_platescale_units": units,
                 "core_area": "core_area.fits",
-                "IWA": float(performance.iwa_lod) * angle_scale,
+                "IWA": _inner_working_angle(separations, curves["throughput"]) * scale,
                 "input_angle_units": units,
             }
         ],
     }
-    with open(exosims_dir / "specs.json", "w") as stream:
+    with open(directory / "specs.json", "w") as stream:
         json.dump(specs, stream, indent=2)
-    logger.info(f"EXOSIMS files saved to {exosims_dir}")
+    logger.info(f"EXOSIMS files saved to {directory}")
     return specs
 
 
 def export_ayo_csv(
-    coro: Coronagraph,
+    optics,
     output_path,
     ppf: float,
     *,
@@ -196,60 +359,73 @@ def export_ayo_csv(
     separation_step_lod: float = 0.25,
     contrast_floor: float | None = None,
     separations_lod=None,
+    wavelength_nm: float | None = None,
+    aperture_radius_lod: float = 0.7,
+    stellar_diameter_arcsec: float | None = None,
 ) -> Path:
-    """Write AYO columns using the selected record's interpolation policy.
+    """Write the AYO columns of an optic.
 
-    Point-source contrast is the selected mean leakage density times the
-    mean collecting area divided by throughput. The noise-floor column is
-    this contrast divided by ``ppf``, the post-processing factor the caller
-    assumes, including any requested contrast floor. The leakage is that of the
-    smallest tabulated stellar diameter, a point star for the shipped products.
-    Skytrans is the radial sky transmission.
-
-    Separations are in lambda/D. A contrast floor applies only when explicitly
-    requested and does not change the performance record. Seventeen significant
-    digits preserve float64 values through a CSV round trip.
+    The contrast is the leakage of the star inside the circle over the throughput. The
+    noise floor is this contrast over ``ppf``, the post-processing factor the caller
+    assumes, after any contrast floor. Skytrans is the radial sky transmission.
+    Seventeen significant digits keep float64 values through a CSV round trip.
 
     Args:
-        coro: Coronagraph whose first prepared record is exported.
+        optics: A ``TableOptics``, or another optic that gives images.
         output_path: Path of the CSV file to write.
         ppf: Post-processing factor by which the noise-floor column divides the
             contrast.
         separation_min_lod: First separation of the default grid, in lambda/D.
         separation_max_lod: Last separation of the default grid, in lambda/D.
         separation_step_lod: Spacing of the default grid, in lambda/D.
-        contrast_floor: Optional lower bound applied to the contrast column; None
-            applies none.
-        separations_lod: Explicit separations in lambda/D; None uses the default grid.
+        contrast_floor: Optional lower bound applied to the contrast column.
+        separations_lod: Explicit separations in lambda/D; None uses the default grid,
+            which for a table stops at the edge of its images.
+        wavelength_nm: Wavelength in nm; None uses the center of the optic's band.
+        aperture_radius_lod: Radius of the photometric circle in lambda/D.
+        stellar_diameter_arcsec: As for ``export_exosims``.
 
     Returns:
         The path of the CSV file.
+
+    Raises:
+        ValueError: The optic has no image of a source at a separation.
     """
-    output_path = Path(output_path)
-    separations = np.asarray(
-        np.arange(
+    default = separations_lod is None
+    if default:
+        separations_lod = np.arange(
             separation_min_lod,
             separation_max_lod + separation_step_lod / 2,
             separation_step_lod,
         )
-        if separations_lod is None
-        else separations_lod,
-        dtype=float,
+        if isinstance(optics, TableOptics):
+            offsets = np.asarray(optics.table.package.offsets_xy_lod, dtype=float)
+            grid = optics.table.grid
+            half = (min(grid.shape) - 1) / 2 * grid.step
+            end = min(half, offsets[:, 0].max())
+            placed = separations_lod >= optics._first_offsets[0]
+            separations_lod = separations_lod[placed & (separations_lod <= end)]
+    separations, curves, *_ = _measure(
+        optics,
+        wavelength_nm,
+        separations_lod,
+        aperture_radius_lod,
+        stellar_diameter_arcsec,
+        default=default,
     )
-    # The file is a binary64 host product; the floor applies to it exactly.
-    contrast = np.asarray(
-        coro._records[0].evaluate(
-            "raw_contrast", separations, _smallest_diameter(coro._records[0])
-        ),
-        dtype=np.float64,
-    )
+    contrast = _contrast(curves)
     if contrast_floor is not None:
         contrast = np.maximum(contrast, contrast_floor)
-    throughput = coro._records[0].evaluate("throughput", separations)
-    occ_trans = coro.uniform_sky_response(separations)
     columns = np.column_stack(
-        (separations, contrast, contrast / ppf, throughput, occ_trans)
+        (
+            separations,
+            contrast,
+            contrast / ppf,
+            curves["throughput"],
+            curves["occ_trans"],
+        )
     )
+    output_path = Path(output_path)
     with open(output_path, "w", newline="") as stream:
         writer = csv.writer(stream)
         writer.writerow(

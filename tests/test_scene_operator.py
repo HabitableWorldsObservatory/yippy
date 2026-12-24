@@ -170,7 +170,8 @@ def test_estimate_allocates_nothing_and_matches_the_build(syn_coro_2d):
     backend.flat_psfs = jax.ShapeDtypeStruct(
         backend.flat_psfs.shape, backend.flat_psfs.dtype
     )
-    estimate = BlendSceneOperator.size_bytes(backend, syn_coro_2d.grid)
+    plan = BlendSceneOperator._build_plan(backend, syn_coro_2d.grid)
+    estimate = BlendSceneOperator._size_from_plan(plan, backend)
     built = syn_coro_2d.with_scene_operator().operators[0].nbytes
     assert abs(estimate["resident"] - built) <= 0.1 * built
     assert syn_coro_2d.scene_operator_bytes() == estimate
@@ -553,7 +554,7 @@ def test_a_read_is_zero_beyond_the_stored_windows(tmp_path, kind, source_lod, ou
 def test_plan_reader_compiles_once_across_builds(fixture, kind, request, tmp_path):
     """Fails if a second product of the same table shape recompiles the reader."""
     coro = request.getfixturevalue(fixture)
-    BlendSceneOperator.size_bytes(coro._offaxis_backend, coro.grid)
+    BlendSceneOperator._build_plan(coro._offaxis_backend, coro.grid)
     BlendSceneOperator.from_backend(coro._offaxis_backend, coro.grid)
     # Same table shape and pixel scale, different table values: a real second open.
     other = write_synthetic_yip(
@@ -562,7 +563,7 @@ def test_plan_reader_compiles_once_across_builds(fixture, kind, request, tmp_pat
     second = open_yip(other.path).prepare()
     install()
     before = compile_count()
-    BlendSceneOperator.size_bytes(second._offaxis_backend, second.grid)
+    BlendSceneOperator._build_plan(second._offaxis_backend, second.grid)
     BlendSceneOperator.from_backend(second._offaxis_backend, second.grid)
     assert compile_count() - before == 0
 

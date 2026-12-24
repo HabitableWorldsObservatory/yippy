@@ -336,24 +336,23 @@ stellar grid pixel area for density per square lambda/D.
 Records store unfloored optical quantities. Apply an engineering contrast
 floor and a post-processing factor explicitly in the consumer:
 
-```python notest
-import numpy as np
-from yippy.export import export_ayo_csv, export_exosims
+The two exports measure the images of a `TableOptics`, or of any other optic:
 
-ppf = 30.0
-record = coro.curves()
-contrast_noise = (
-    np.maximum(np.abs(record.evaluate("raw_contrast", 5.0, 0.0)), 4e-10) / ppf
-)
-density_noise = record.evaluate("leakage_density_lod2", 5.0, 0.0) / ppf
-export_exosims(coro)
-export_ayo_csv(coro, "output.csv", ppf)
+```python notest
+from yippy import open_yip
+from yippy.export import export_ayo_csv, export_exosims
+from yippy.table import TableOptics
+
+table = TableOptics(open_yip("path/to/package").prepare())
+export_exosims(table, output_dir="exosims")
+export_ayo_csv(table, "output.csv", ppf=30.0)
 ```
 
-`optixstuff.PostProcessing.speckle_residual_fraction` owns the residual fraction
-`1 / ppf`. Exports use the first prepared record and only apply a floor when
-explicitly requested. The noise-floor column gives the
-exported contrast divided by `ppf`. Sky transmission is independent of the aperture.
+At each separation the throughput is the light of a point at `(separation, 0)` inside a
+circle of 0.7 lambda/D, the raw contrast is the light of a centered star inside that
+circle, averaged over position angle, over the throughput, and the sky transmission is
+the radial mean of the image of an even sky. The noise-floor column is the contrast over
+`ppf`. A floor is applied only when `contrast_floor` asks for one.
 
 ## Example data
 
