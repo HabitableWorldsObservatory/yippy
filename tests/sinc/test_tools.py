@@ -207,6 +207,9 @@ def test_plan_reproduces_the_starter_lists(tmp_path):
     assert len(result.training) == 837
     assert len(result.checks) == 16
     assert len(result.mirror_checks) == 20
+    # Limits that cut the last cell: a check beyond them is refused at admission.
+    cut = plan(1e-6, 1e-6, 1.0, (5.0, 5.0), check_layout="cell")
+    assert all(max(row["x_lod"], row["y_lod"]) < 5.0 for row in cut.checks)
 
 
 def test_plan_default_rules(tmp_path):
