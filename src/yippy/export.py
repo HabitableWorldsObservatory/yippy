@@ -143,35 +143,33 @@ def _measure(
     nodes = np.array([wavelength_nm])
     circle = _Circle(grid, radius_lod, wavelength_nm, lod)
 
+    x, y = (np.asarray(axis) / lod for axis in grid.coordinates())
+
     def density(offset, diameter):
-        """The image of a source as light per lod^2, or None if there is none."""
+        """The image of a source as light per lod^2, and where it is unknown.
+
+        The image is None if it is unknown in the circle around the source.
+        """
         image = optics.columns(offset, diameter, nodes, grid)
         column, row = (round(float(v)) for v in grid.unit_to_pixel(*offset))
         inside = 0 <= row < grid.shape[0] and 0 <= column < grid.shape[1]
-        status = np.asarray(image.status).reshape(grid.shape)
-        if not inside or is_unknown(status[row, column]):
-            return None
-        x, y = grid.coordinates()
-        if diameter is not None:
-            radii = np.hypot(x, y)[is_unknown(status)]
-            if any(
-                np.any(np.abs(radii - s * lod) <= radius_lod * lod) for s in separations
-            ):
-                return None
-        distance = np.hypot(x - offset[0], y - offset[1])
-        if np.any(is_unknown(status) & (distance <= radius_lod * lod)):
-            return None
-        return np.asarray(image.data, dtype=float).reshape(grid.shape) * lod**2
+        unknown = np.asarray(is_unknown(image.status)).reshape(grid.shape)
+        near = np.hypot(x - offset[0] / lod, y - offset[1] / lod) <= radius_lod
+        if not inside or np.any(unknown & near):
+            return None, unknown
+        data = np.asarray(image.data, dtype=float).reshape(grid.shape) * lod**2
+        return data, unknown
 
-    star = density([0.0, 0.0], diameter_arcsec)
+    star, unknown = density([0.0, 0.0], diameter_arcsec)
     if star is None:
         raise ValueError("the optic has no image of this star")
-    star = circle.map(star)
+    star, dark = circle.map(star), np.hypot(x, y)[unknown]
     throughput = np.full(separations.size, np.nan)
     leakage = np.empty(separations.size)
     for i, s in enumerate(separations):
-        planet = density([s * lod, 0.0], None)
-        if planet is None:
+        planet, _ = density([s * lod, 0.0], None)
+        # The light of the star is averaged over circles all around it.
+        if planet is None or np.any(np.abs(dark - s) <= radius_lod):
             if not default:
                 raise ValueError(
                     f"the optic has no image of a source at {s:g} lambda/D"
@@ -417,7 +415,7 @@ def export_ayo_csv(
     if default:
         separations_lod = np.arange(
             separation_min_lod,
-            np.nextafter(separation_max_lod, np.inf),
+            separation_max_lod + 1e-9 * separation_step_lod,
             separation_step_lod,
         )
         if isinstance(optics, TableOptics):

@@ -152,6 +152,20 @@ def test_a_separation_without_an_image_is_refused(optic, tmp_path):
         export_exosims(optic, separations_lod=[30.0], output_dir=tmp_path)
 
 
+def test_an_unknown_edge_costs_the_circles_that_reach_it(tmp_path):
+    """Fails if the two outer pixels, which no reader knows, refuse the whole export.
+
+    They begin at 3.625 lambda/D. The circle of 0.7 around 2.875 ends before that.
+    """
+    package = tmp_path / "package"
+    write_synthetic_yip(package, npix=32, max_offset_lod=4.0)
+    path = export_ayo_csv(
+        TableOptics(open_yip(package).prepare()), tmp_path / "ayo.csv", 30.0
+    )
+    separations = np.loadtxt(path, delimiter=",", skiprows=1)[:, 0]
+    np.testing.assert_array_equal(separations, np.arange(0.125, 3.0, 0.25))
+
+
 def test_ayo_columns_and_the_contrast_floor(optic, synthetic_2d, tmp_path):
     """Fails if the floor is applied without being asked for, or the columns move."""
     with pytest.raises(ValueError, match="ppf"):
