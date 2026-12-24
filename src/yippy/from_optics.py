@@ -17,7 +17,6 @@ from hwoutils.constants import arcsec2rad
 from hwoutils.conversions import lambda_d_to_arcsec
 from hwoutils.precision import require_float64
 from hwoutils.provenance import stamp_tree
-from hwoutils.quadrature import gauss_legendre_rule
 from optixstuff.grids import Frame, Image, Measure, PixelGrid
 from optixstuff.light import PIXEL_UNKNOWN, SOURCE_LEFT_OUT, SOURCE_UNKNOWN
 from optixstuff.optics import AbstractOptics
@@ -414,19 +413,11 @@ def _star_images(views, lod, largest_lod, error):
     return np.array(diameters), np.stack([image(d) for d in diameters])
 
 
-def _rule(band, count):
-    """Return the nodes and weights of a flat average over the band."""
-    if not band.width_nm:
-        return np.array([band.center_nm]), np.ones(1)
-    nodes, weights = gauss_legendre_rule(band.low_nm, band.high_nm, count)
-    return nodes, weights / weights.sum()
-
-
 def _nodes_of(optics, band, lod, grid, reach, error):
     """Return a rule fine enough for the images of the nearest and farthest source."""
     count = 3
     while True:
-        rules = [_rule(band, count), _rule(band, 2 * count + 1)]
+        rules = [band.mean_rule(count), band.mean_rule(2 * count + 1)]
         if not band.width_nm:
             return rules[0]
         views = [_Views(optics, *rule, grid) for rule in rules]
