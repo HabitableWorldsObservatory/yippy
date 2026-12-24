@@ -54,8 +54,9 @@ The starter is not distributed with yippy, so the example takes the path of an
 unpacked delivery directory. The starter
 holds no stellar or sky products, so `open_yip(path).prepare(interpolation="sinc")` does not
 load it yet and the read goes through the router as shown. A full delivery that
-includes the stellar products can be opened and prepared through `open_yip`. The quickest check
-of the files is `yippy-sinc validate` on the unpacked directory.
+includes the stellar products, with `point` samples, can be opened and prepared through
+`open_yip`: an optic does not take pixel integrals. The quickest check of the files is
+`yippy-sinc validate` on the unpacked directory.
 
 ## Choosing positions
 
