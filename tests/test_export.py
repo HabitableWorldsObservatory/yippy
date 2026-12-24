@@ -55,6 +55,7 @@ def _column(directory, name):
     return fits.getdata(directory / f"{name}.fits")[:, 1]
 
 
+@pytest.mark.medium(reason="an image and a Fourier read for each separation")
 @pytest.mark.parametrize("name", PINNED)
 def test_the_files_hold_the_values_of_the_tabulated_records(name, request, tmp_path):
     """Fails if a curve differs from the one that the records gave.
