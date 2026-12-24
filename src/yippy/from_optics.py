@@ -116,6 +116,10 @@ def _sky(optics, nodes, weights, grid):
     """Return the transmission of an even sky at the points of ``grid``."""
     light = jnp.asarray(weights)
     image = optics.uniform(light, jnp.asarray(nodes), grid)
+    if np.any(
+        np.asarray(image.status) & (PIXEL_UNKNOWN | SOURCE_UNKNOWN | SOURCE_LEFT_OUT)
+    ) or not np.all(np.isfinite(image.data)):
+        raise ValueError("unknown sky transmission")
     return np.asarray(image.data) / arcsec2rad**2
 
 
@@ -284,6 +288,8 @@ def _refine(table, turn, reach, error):
             angles = sorted(set(table.rings[inner]) | set(table.rings[outer]))
             tries = [0.0]
             if turn:
+                if turn > 2:
+                    angles.append(angles[0] + turn)
                 tries = [
                     a + share * (b - a)
                     for a, b in pairwise(angles)
@@ -441,14 +447,16 @@ def _diameter_m(optics, band):
 
     @eqx.filter_jit
     def light(optics, nodes):
-        return optics.columns(jnp.zeros(2), None, nodes, probe).data.sum()
+        image = optics.columns(jnp.zeros(2), None, nodes, probe)
+        return jnp.all(jnp.isfinite(image.data)) & ~jnp.any(
+            image.status & (PIXEL_UNKNOWN | SOURCE_UNKNOWN | SOURCE_LEFT_OUT)
+        )
 
     def takes(nm):
         try:
-            float(light(optics, jnp.asarray([nm])))
+            return bool(light(optics, jnp.asarray([nm])))
         except (RuntimeError, ValueError):
             return False
-        return True
 
     low, high = band.low_nm / 2, band.low_nm
     if not takes(high):
@@ -523,7 +531,13 @@ def _measure(path, views, lod, reach, largest, rng):
         difference = np.abs(read(jnp.zeros(2), jnp.asarray(diameter)) - truth)
         if np.max(truth) > _NO_LIGHT:
             star = max(star, float(np.max(difference) / np.max(truth)))
-    return source, star
+    # The padded outer margin supports reconstruction of the requested field.
+    # Its own edge pixels need samples beyond the delivered table.
+    side = min(grid.shape[0], 2 * int(reach * lod / grid.step))
+    field = PixelGrid.regular((side, side), grid.step, "arcsec")
+    direct = _sky(views._optics, views._nodes, views._weights, field)
+    stored = _sky(reader, nodes, [1.0], field)
+    return source, star, float(np.max(np.abs(stored - direct)))
 
 
 def write_optics(
@@ -652,7 +666,14 @@ def write_optics(
 
     with TemporaryDirectory() as folder:
         write_yip(folder, {**arrays, "headers": cards(())})
-        source, star = _measure(folder, views, lod, reach_lod, largest, rng)
+        source, star, stored_error = _measure(
+            folder, views, lod, reach_lod, largest, rng
+        )
+    sky_error = max(sky_error, stored_error)
+    if sky_error > error:
+        raise ValueError(
+            f"read back, the sky is off by {sky_error:.3g} in transmission"
+        )
     if max(source, star) > error:
         raise ValueError(
             f"read back, sources are off by {source:.3g} and stars by {star:.3g}, "

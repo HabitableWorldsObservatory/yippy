@@ -82,7 +82,8 @@ class ClearPupil(AbstractOptics):
 
 
 def _toy():
-    return ToyCoronagraph(BAND, D, 0.25)
+    # Cover the corners of the padded sky map as well as all sources.
+    return ToyCoronagraph(BAND, D, 0.25, order=96)
 
 
 def _write(folder, optics, reach, star):
@@ -233,7 +234,7 @@ def test_an_optic_without_a_band_must_be_given_its_diameter(tmp_path):
 def test_a_source_beyond_the_optic_is_refused(tmp_path):
     """The toy places sources to about 10 lambda/D of its blue edge."""
     with pytest.raises(ValueError, match="cannot place a source"):
-        write_optics(tmp_path, _toy(), BAND, 14.0, 5 * MAS)
+        write_optics(tmp_path, ToyCoronagraph(BAND, D, 0.25), BAND, 14.0, 5 * MAS)
 
 
 def test_sky_round_near_its_axis_and_square_far_out_is_read():

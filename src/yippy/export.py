@@ -151,6 +151,16 @@ def _measure(
         status = np.asarray(image.status).reshape(grid.shape)
         if not inside or is_unknown(status[row, column]):
             return None
+        x, y = grid.coordinates()
+        if diameter is not None:
+            radii = np.hypot(x, y)[is_unknown(status)]
+            if any(
+                np.any(np.abs(radii - s * lod) <= radius_lod * lod) for s in separations
+            ):
+                return None
+        distance = np.hypot(x - offset[0], y - offset[1])
+        if np.any(is_unknown(status) & (distance <= radius_lod * lod)):
+            return None
         return np.asarray(image.data, dtype=float).reshape(grid.shape) * lod**2
 
     star = density([0.0, 0.0], diameter_arcsec)
@@ -178,18 +188,26 @@ def _measure(
     # A sky of 1 per arcsec^2 gives the transmission itself.
     sky = optics.uniform(np.array([arcsec2rad**-2]), nodes, sky_grid)
     transmission = np.asarray(sky.data, dtype=float).reshape(sky_grid.shape)
-    radii, means, counts = radial_profile(
-        Image(transmission, sky_grid, (), Measure.density("grid"), "transmission")
-    )
-    held = np.asarray(counts) > 0
+    valid = ~np.asarray(is_unknown(sky.status)).reshape(sky_grid.shape)
+    valid &= np.isfinite(transmission)
+
+    def profile(data):
+        return radial_profile(
+            Image(data, sky_grid, (), Measure.density("grid"), "transmission")
+        )
+
+    radii, means, counts = profile(np.where(valid, transmission, 0.0))
+    _, fraction, _ = profile(valid.astype(transmission.dtype))
+    held = (np.asarray(counts) > 0) & (np.asarray(fraction) > 0)
+    if not np.any(held):
+        raise ValueError("unknown sky transmission")
+    means = np.asarray(means)[held] / np.asarray(fraction)[held]
     sky_pitch = sky_grid.step / lod
     curves = {
         "throughput": throughput,
         "leakage": leakage,
         "core_area": np.full(separations.size, np.pi * radius_lod**2),
-        "occ_trans": np.interp(
-            separations * lod, np.asarray(radii)[held], np.asarray(means)[held]
-        ),
+        "occ_trans": np.interp(separations * lod, np.asarray(radii)[held], means),
     }
     return separations, curves, wavelength_nm, pitch, sky_pitch
 
@@ -205,6 +223,8 @@ def _inner_working_angle(separations, throughput):
     ):
         if low == half:
             return float(left)
+        if high == half:
+            return float(right)
         if (low - half) * (high - half) < 0:
             return root_scalar(lambda s: fit(s) - half, bracket=(left, right)).root
     return float(separations[0])
@@ -391,11 +411,13 @@ def export_ayo_csv(
     Raises:
         ValueError: The optic has no image of a source at a separation.
     """
+    if not np.isfinite(ppf) or ppf <= 0:
+        raise ValueError("ppf must be finite and positive")
     default = separations_lod is None
     if default:
         separations_lod = np.arange(
             separation_min_lod,
-            separation_max_lod + separation_step_lod / 2,
+            np.nextafter(separation_max_lod, np.inf),
             separation_step_lod,
         )
         if isinstance(optics, TableOptics):
