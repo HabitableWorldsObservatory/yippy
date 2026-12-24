@@ -84,6 +84,7 @@ POINTS, STARS, SKY = "offaxis_psfs", "stellar_intensity", "sky_transmission"
         ({SKY: {"LAMBDA": (600.0, "nm")}}, "share a frame"),
         ({POINTS: {"XCENTER": 7.0}}, "grid differs"),
         ({STARS: {"MINLAM": None}}, r"matching \(MINLAM, MAXLAM\)"),
+        ({POINTS: {"MINLAM": None, "MAXLAM": None}}, r"matching \(MINLAM, MAXLAM\)"),
         ({STARS: {"MINLAM": (480.0, "nm")}}, r"matching \(MINLAM, MAXLAM\)"),
         ({POINTS: {"PUPIL_ID": "A"}, SKY: {"PUPIL_ID": "B"}}, "different PUPIL_ID"),
         ({POINTS: {"SAMPKIND": "integral"}}, "SAMPKIND=point"),
@@ -189,7 +190,8 @@ def test_a_quadrant_without_its_axes_is_mirrored(axis):
     """Fails if a source on an axis is read from the images of one side alone.
 
     The offsets start half a lambda/D from each axis. The mask makes the images uneven
-    about their sources, but the image of a source on an axis is even about it.
+    about their sources, but the image of a source on an axis is even about it. Light at
+    the ends of these short stamps leaves it uneven by 1e-4 of the peak.
     """
     grid = PixelGrid.focal(32, 0.25, cf.FRAME)
     image = cf.images(*(np.asarray(v) for v in grid.coordinates()))
@@ -198,7 +200,7 @@ def test_a_quadrant_without_its_axes_is_mirrored(axis):
     at = np.roll([1.3, 0.0], axis)
     read = np.asarray(PointImages(stored, offsets, grid).image(*at).data)
     even = np.flip(read, axis=axis)
-    np.testing.assert_allclose(read, even, rtol=0, atol=ulps(256, read.max()))
+    np.testing.assert_allclose(read, even, rtol=0, atol=1e-3 * read.max())
 
 
 def test_another_table_of_one_shape_compiles_nothing(tmp_path, table_2d):
