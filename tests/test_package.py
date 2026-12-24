@@ -4,7 +4,6 @@ import os
 
 import numpy as np
 import pytest
-from astropy import units as u
 from astropy.io import fits
 from synthetic_yip import write_synthetic_yip
 
@@ -140,9 +139,10 @@ def test_the_unit_of_a_card_is_the_one_that_it_states(card, value, comment, fiel
 
 def test_a_card_in_an_unknown_unit_is_refused():
     """Fails if a unit that nobody knows is taken for the default."""
-    assert HeaderData.extract_unit("mas/pixel", u.mas, "PIXSCALE") == u.mas / u.pix
     with pytest.raises(ValueError, match="PIXSCALE"):
         HeaderData.from_fits_header(fits.Header([("PIXSCALE", 20.0, "mas/pixel")]))
+    both = fits.Header([("PIXSCALE", 0.25, "in lambda0/D, which is 18.9 mas")])
+    assert HeaderData.from_fits_header(both).pixscale_lod == 0.25
     header = fits.Header([("LAMBDA", 0.55, "[furlogs]")])
     with pytest.raises(ValueError, match="furlogs"):
         HeaderData.from_fits_header(header)
