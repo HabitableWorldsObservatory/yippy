@@ -17,10 +17,11 @@ from hwoutils.constants import arcsec2rad
 from hwoutils.conversions import lambda_d_to_arcsec
 from hwoutils.precision import require_float64
 from hwoutils.provenance import stamp_tree
+from hwoutils.quadrature import gauss_legendre_rule
 from optixstuff.grids import Frame, Image, Measure, PixelGrid
 from optixstuff.light import PIXEL_UNKNOWN, SOURCE_LEFT_OUT, SOURCE_UNKNOWN
 from optixstuff.optics import AbstractOptics
-from optixstuff.spectral import Band, gauss_legendre_cells
+from optixstuff.spectral import Band
 from scipy.interpolate import CubicSpline, RectBivariateSpline
 
 from ._points import PointImages
@@ -417,8 +418,7 @@ def _rule(band, count):
     """Return the nodes and weights of a flat average over the band."""
     if not band.width_nm:
         return np.array([band.center_nm]), np.ones(1)
-    nodes, weights = gauss_legendre_cells([band.low_nm, band.high_nm], count)
-    nodes, weights = np.ravel(nodes), np.ravel(weights)
+    nodes, weights = gauss_legendre_rule(band.low_nm, band.high_nm, count)
     return nodes, weights / weights.sum()
 
 
