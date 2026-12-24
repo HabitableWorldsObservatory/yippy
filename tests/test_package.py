@@ -1,18 +1,15 @@
-"""Source identity and lazy samples survive round trips and model preparation."""
+"""A package keeps its files as they are: read once, checked, and written back."""
 
-import builtins
-import io
 import os
-from pathlib import Path
 
 import numpy as np
 import pytest
 from astropy.io import fits
-from optixstuff.apertures import Circular
+from synthetic_yip import write_synthetic_yip
 
-from yippy import open_yip, write_yip
-from yippy._yip import _YIPData
+from yippy import lod_inscribed_to_circumscribed, open_yip, write_yip
 from yippy.schema import PRODUCT_FILES
+from yippy.writer import yip_header
 
 
 @pytest.mark.parametrize("shipped", [False, True], ids=["synthetic", "public-eac1"])
@@ -57,10 +54,8 @@ def test_generation_checks_content(synthetic_1d, tmp_path):
         _ = package.sky_transmission
 
 
-def test_prepare_reuses_native_samples(tmp_path, monkeypatch):
-    """Fails if rebuilding a rule or cube reads a source product again."""
-    from synthetic_yip import write_synthetic_yip
-
+def test_each_file_is_read_once(tmp_path, monkeypatch):
+    """Fails if opening reads images, or preparing a second table reads them again."""
     fixture = write_synthetic_yip(tmp_path / "tiny", npix=8, max_offset_lod=1.5)
     reads = []
     original = fits.getdata
@@ -72,34 +67,30 @@ def test_prepare_reuses_native_samples(tmp_path, monkeypatch):
     monkeypatch.setattr(fits, "getdata", record)
     package = open_yip(fixture.path)
     assert not reads
+    # A new date alone is no change.
     (fixture.path / PRODUCT_FILES["sky_transmission"]).touch()
-    model = package.prepare()
-    assert len(reads) == len(PRODUCT_FILES)
+    for _ in range(2):
+        package.prepare()
+        assert len(reads) == len(PRODUCT_FILES)
     np.testing.assert_array_equal(package.offsets_xy_lod, fixture.offsets)
     assert not package.offaxis_psfs.flags.writeable
     assert not package.offsets_xy_lod.flags.writeable
 
-    def forbid_source_reads(open_file):
-        def checked(path, *args, **kwargs):
-            if (
-                isinstance(path, (str, os.PathLike))
-                and Path(path).parent == fixture.path
-            ):
-                raise AssertionError(f"Reopened native product: {path}")
-            return open_file(path, *args, **kwargs)
 
-        return checked
-
-    monkeypatch.setattr(builtins, "open", forbid_source_reads(builtins.open))
-    monkeypatch.setattr(io, "open", forbid_source_reads(io.open))
-    changed = model.with_rules((Circular(0.65),)).with_scene_operator()
-    assert changed.package is package
-    assert changed.operators[0].shape == changed.scene_grid.shape
-
-
-def test_perf_filename_and_datacube_path_carry_the_signature(synthetic_1d):
-    """Host cache filenames embed the current source digest."""
-    host = _YIPData(open_yip(synthetic_1d.path))
-    sig = host.package.source.digest
-    assert sig in host._perf_filename()
-    assert sig in host._datacube_cache_path.name
+def test_header_facts(tmp_path):
+    """Fails if a length in another unit, or a pupil's name, is lost on the way."""
+    cards = {
+        name: {"D": (600.0, "diameter in cm"), "PUPIL_ID": "A"}
+        for name in ("offaxis_psfs", "stellar_intensity", "sky_transmission")
+    }
+    fixture = write_synthetic_yip(
+        tmp_path / "cm", npix=8, max_offset_lod=1.0, header_overrides=cards
+    )
+    copy = open_yip(write_yip(tmp_path / "copy", open_yip(fixture.path)))
+    table = copy.prepare()
+    assert table.grid.frame.diameter_m == 6.0
+    assert table.header.pupil_id == "A" and table.name == "copy"
+    assert lod_inscribed_to_circumscribed(5.0, table.grid.frame, 5.0) == 6.0
+    assert yip_header(table.grid, pupil_id="N")["PUPIL_ID"] == "N"
+    with pytest.raises(ValueError, match="non-empty"):
+        yip_header(table.grid, pupil_id="")

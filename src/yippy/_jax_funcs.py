@@ -4,6 +4,8 @@ import jax.numpy as jnp
 from hwoutils.precision import like
 from jax import lax
 
+from ._layout import LayoutKind
+
 
 def _safe_hypot(x, y):
     """Return ``sqrt(x**2 + y**2)`` with a finite derivative at the origin.
@@ -40,35 +42,6 @@ def clamp_to_radius(x, y, radius):
     one = like(1, r)
     scale = jnp.where(outside, radius / jnp.where(outside, r, one), one)
     return x * scale, y * scale
-
-
-def convert_xy_1D(x, y):
-    """Converts x and y to 1D coordinates.
-
-    Args:
-        x: X coordinate.
-        y: Y coordinate, in the unit of ``x``.
-
-    Returns:
-        A tuple ``(radius, 0)``: the radial separation of (x, y) with a finite
-        derivative at the origin, and a zero y coordinate.
-    """
-    return _safe_hypot(x, y), 0
-
-
-def convert_xy_2DQ(x, y):
-    """Converts x and y to 2D quarter symmetric coordinates.
-
-    Args:
-        x: X coordinate.
-        y: Y coordinate.
-
-    Returns:
-        A tuple ``(abs(x), abs(y))``, the coordinates folded into the first
-        quadrant.
-    """
-    # Not abs, which has no slope on an axis.
-    return jnp.where(x < 0, -x, x), jnp.where(y < 0, -y, y)
 
 
 def blend_pad(n_pixels):
@@ -146,123 +119,88 @@ def _blend_windows(spec, weights, shift_x, shift_y, n_pad, shape):
     )
 
 
-def read_plan(
-    x, y, pixel_scale_lod, offsets, x_symmetric, y_symmetric, input_type, blend
-):
-    """Return the nodes, weights and pixel shifts of one read.
+def read_plan(x, y, step, offsets, layout, blend):
+    """Return the images, weights and pixel shifts of one read.
 
-    A PSF read is the weighted sum of the nodes, each translated by its shift in the
-    canonical quadrant, then reflected for negative coordinates when the response is
-    symmetric. It is continuous in position and reproduces a node at the node. Beyond
-    the first or last ring the nearest ring is used alone.
+    A read is the weighted sum of delivered images, each moved by its shift in the
+    first quadrant, then reflected for negative coordinates unless the table is full. It
+    is continuous in position and reproduces an image at its own place. Beyond the first
+    or last ring the nearest ring is used alone.
 
     Args:
         x: X position of the source, in the same unit as ``offsets``.
         y: Y position of the source, in the same unit as ``offsets``.
-        pixel_scale_lod: Pixel scale in lambda/D per pixel.
-        offsets: Positions (x, y) of the nodes, shape (N, 2).
-        x_symmetric: Whether the response is symmetric about x=0.
-        y_symmetric: Whether the response is symmetric about y=0.
-        input_type: Layout of the tabulated offsets: "2dq" folds the query
-            into the first quadrant, "1d" uses its radial separation, and any
-            other value uses (x, y) unchanged.
-        blend: ``OffsetBlend`` of the table, which picks the nodes and weighs them.
+        step: Pixel scale in lambda/D per pixel.
+        offsets: Places (x, y) of the sources of the images, shape (N, 2).
+        layout: Layout of these sources. A quadrant folds the query into the first
+            quadrant, sources along an axis use its radial separation, and a full table
+            uses (x, y) unchanged.
+        blend: ``OffsetBlend`` of the table, which picks the images and weighs them.
 
     Returns:
-        A tuple ``(indices, weights, shift_x, shift_y)``, each with one entry per node:
-        two for "1d" and four otherwise.
+        A tuple ``(indices, weights, shift_x, shift_y)``, each with one entry per image:
+        two for sources along an axis and four otherwise.
     """
-    if input_type == "2dq":
-        _x, _y = convert_xy_2DQ(x, y)
-    elif input_type == "1d":
-        _x, _y = convert_xy_1D(x, y)
-    else:
-        _x, _y = x, y
+    if layout != LayoutKind.FULL:
+        # Not abs, which has no slope on an axis.
+        x, y = jnp.where(x < 0, -x, x), jnp.where(y < 0, -y, y)
+    at_x, at_y = (_safe_hypot(x, y), 0) if layout == LayoutKind.RADIAL else (x, y)
     # The radius is a square root that vanishes at the origin, so it goes
     # through _safe_hypot to keep the gradient finite there.
-    r_q = _safe_hypot(_x, _y)
-    theta_q = jnp.arctan2(_y, jnp.where(r_q == 0, like(1, _x), _x))
-    inds, weights = blend(r_q, theta_q)
+    radius = _safe_hypot(at_x, at_y)
+    angle = jnp.arctan2(at_y, jnp.where(radius == 0, like(1, at_x), at_x))
+    inds, weights = blend(radius, angle)
 
-    # Interpolate in the canonical quadrant, then reflect the finished image.
-    # Reflecting before a fractional FFT shift can disagree at the Nyquist
-    # boundary; post-interpolation reflection makes quarter storage exact.
-    query_x = jnp.where(x < 0, -x, x) if x_symmetric else x
-    query_y = jnp.where(y < 0, -y, y) if y_symmetric else y
-    shift_x = (query_x - offsets[inds, 0]) / pixel_scale_lod
-    shift_y = (query_y - offsets[inds, 1]) / pixel_scale_lod
+    # Mix in the first quadrant, then reflect the finished image. Reflecting before a
+    # fractional FFT shift can disagree at the Nyquist boundary.
+    shift_x = (x - offsets[inds, 0]) / step
+    shift_y = (y - offsets[inds, 1]) / step
     return inds, weights, shift_x, shift_y
 
 
-def synthesize_psf(
-    x,
-    y,
-    pixel_scale_lod,
-    flat_psfs,
-    offsets,
-    kx,
-    ky,
-    n_pad,
-    x_symmetric,
-    y_symmetric,
-    input_type,
-    blend,
-):
-    """Synthesize a PSF from the stored ones around a position.
+def shift_frequencies(n_pixels, dtype=None):
+    """Frequencies along x and y of a padded image of ``n_pixels`` on each side."""
+    n_fft = n_pixels + 2 * blend_pad(n_pixels)
+    return jnp.fft.rfftfreq(n_fft, dtype=dtype), jnp.fft.fftfreq(n_fft, dtype=dtype)
 
-    See ``read_plan`` for the nodes and weights. Each contributes only
+
+def synthesize_psf(x, y, step, images, offsets, layout, blend):
+    """Mix the image of a point from the delivered ones around its place.
+
+    See ``read_plan`` for the images and weights. Each contributes only
     inside its stored window translated by the whole-pixel part of its shift;
-    beyond it the table has no data. The result is a PSF, not a
-    flux-normalized image.
+    beyond it the table has no data. The result is not normalized to its flux.
 
-    For 1D input the nodes are the tabulated PSFs along +x at the radial
-    separation of (x, y). They are mirrored for x < 0 or y < 0 and translated,
+    Images of sources along +x are mirrored for x < 0 or y < 0 and translated,
     but not rotated to the position angle: rotation would also rotate the
     pupil's diffraction structure, which is fixed on the detector.
 
     Args:
         x: X position of the source, in the same unit as ``offsets``.
         y: Y position of the source, in the same unit as ``offsets``.
-        pixel_scale_lod: Pixel scale in lambda/D per pixel.
-        flat_psfs: Tabulated PSFs, shape (N_psfs, H, W).
-        offsets: Positions (x, y) of the sources of the PSFs, shape (N_psfs, 2).
-        kx: FFT frequencies along x for the padded real FFT.
-        ky: FFT frequencies along y for the padded FFT.
-        n_pad: Zero padding added to each side of both axes, in pixels.
-        x_symmetric: Whether the response is symmetric about x=0.
-        y_symmetric: Whether the response is symmetric about y=0.
-        input_type: Layout of the tabulated offsets ("1d", "2dq" or other),
-            as in ``read_plan``.
+        step: Pixel scale in lambda/D per pixel.
+        images: Delivered images, square, shape (N, n, n).
+        offsets: Places (x, y) of their sources, shape (N, 2).
+        layout: Layout of the sources, as in ``read_plan``.
         blend: ``OffsetBlend`` of the table.
 
     Returns:
-        The synthesized PSF at (x, y), shape (H, W), clipped to be
+        The image of a source at (x, y), shape (n, n), clipped to be
         non-negative.
     """
-    inds, weights, shift_x, shift_y = read_plan(
-        x, y, pixel_scale_lod, offsets, x_symmetric, y_symmetric, input_type, blend
-    )
+    inds, weights, shift_x, shift_y = read_plan(x, y, step, offsets, layout, blend)
     # Gather before widening so only the shifted windows enter the FFT.
-    neighbors = like(flat_psfs[inds], weights)
-
-    # Pad and FFT (Standard Shift Logic)
-    pad_width = ((0, 0), (n_pad, n_pad), (n_pad, n_pad))
-    neighbors = jnp.pad(neighbors, pad_width)
-
-    # FFT X
+    neighbors = like(images[inds], weights)
+    n_pad = blend_pad(images.shape[-1])
+    neighbors = jnp.pad(neighbors, ((0, 0), (n_pad, n_pad), (n_pad, n_pad)))
+    kx, ky = shift_frequencies(images.shape[-1], weights.dtype)
     spec = jnp.fft.rfft(neighbors, axis=2)
-    phase_x = -2 * jnp.pi * shift_x[:, None, None] * kx[None, None, :]
-    spec = spec * jnp.exp(1j * phase_x)
-
-    # FFT Y
+    spec = spec * jnp.exp(-2j * jnp.pi * shift_x[:, None, None] * kx[None, None, :])
     spec = jnp.fft.fft(spec, axis=1)
-    phase_y = -2 * jnp.pi * shift_y[:, None, None] * ky[None, :, None]
-    spec = spec * jnp.exp(1j * phase_y)
+    spec = spec * jnp.exp(-2j * jnp.pi * shift_y[:, None, None] * ky[None, :, None])
 
-    psf = _blend_windows(spec, weights, shift_x, shift_y, n_pad, flat_psfs.shape[-2:])
-
-    if x_symmetric:
+    psf = _blend_windows(spec, weights, shift_x, shift_y, n_pad, images.shape[-2:])
+    if layout != LayoutKind.FULL:
         psf = lax.cond(x < 0, lambda p: jnp.flip(p, axis=1), lambda p: p, psf)
-    if y_symmetric:
         psf = lax.cond(y < 0, lambda p: jnp.flip(p, axis=0), lambda p: p, psf)
     return jnp.maximum(psf, 0.0)

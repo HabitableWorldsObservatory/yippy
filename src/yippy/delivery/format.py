@@ -42,7 +42,7 @@ from sinchole.grid import (
     Reflection,
     admit_grid,
 )
-from sinchole.kernel import KernelProfile, PrefilteredKernelProfile
+from sinchole.kernel import KernelProfile
 from sinchole.reader import MemoryBudget
 
 from ..header import HeaderData
@@ -967,7 +967,4 @@ def delivery_memory(delivery, supplied=None, *, profile=None):
         profile=profile,
         supplied=supplied,
         extra_output_bytes=1024 * 4,
-        extra_resident_bytes=delivery.nodes.nbytes
-        if isinstance(profile, PrefilteredKernelProfile)
-        else 0,
     )

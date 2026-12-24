@@ -22,7 +22,7 @@ from optixstuff.optics import AbstractOptics
 from optixstuff.spectral import Band, gauss_legendre_cells
 from scipy.interpolate import CubicSpline, RectBivariateSpline
 
-from ._offjax import OffJAX
+from ._points import PointImages
 from ._version import __version__
 from .package import open_yip
 from .table import TableOptics
@@ -243,19 +243,11 @@ class _Table:
     def reader(self):
         """Return the reader of these images."""
         offsets = self.offsets()
-        mirrored = self.layout != "full"
-        return OffJAX(
-            self.images(offsets),
-            offsets,
-            self.grid,
-            mirrored,
-            mirrored,
-            sky=self.sky,
-        )
+        return PointImages(self.images(offsets), offsets, self.grid, self.sky)
 
     def error(self, reader, point, peak):
         """Return the largest error of the reader for a source, over the peak."""
-        read = reader.create_psf(*point).integrated().data
+        read = reader.image(*point).integrated().data
         return float(np.max(np.abs(np.asarray(read) - self.images([point])[0]))) / peak
 
 
@@ -274,7 +266,7 @@ def _refine(table, turn, reach, error):
     """
     for round_number in range(_ROUNDS):
         reader = table.reader()
-        peak = float(np.max(reader.flat_psfs))
+        peak = float(np.max(reader.images))
         radii = sorted(table.rings)
         new_rings, new_angles, worst = {}, [], 0.0
 
@@ -372,7 +364,7 @@ def _reads_as_line(views, lod, grid_lod, sky, reach, error):
     radii = [min(r, reach) for r in (0.7, 2.3, 0.6 * reach)]
     table.rings = {r: [0.0] for r in sorted({0.0, *radii, reach})}
     reader = table.reader()
-    peak = float(np.max(reader.flat_psfs))
+    peak = float(np.max(reader.images))
     return all(
         table.error(reader, _polar(radius, angle), peak) <= error / 2
         for radius in radii
@@ -507,8 +499,8 @@ def _measure(path, views, lod, reach, largest, rng):
         The errors of sources over the largest peak, of stars over their own peak, and
         of the sky in transmission.
     """
-    table = open_yip(path).prepare()
-    reader = TableOptics(table)
+    package = open_yip(path)
+    reader = TableOptics(package.prepare())
     grid = views.grid
     nodes = jnp.asarray([reader.band.center_nm])
     columns = eqx.filter_jit(lambda r, o, d: r.columns(o, d, nodes, grid).data)
@@ -517,7 +509,7 @@ def _measure(path, views, lod, reach, largest, rng):
         data = columns(reader, *args)
         return np.asarray(data).reshape(grid.shape) * grid.pixel_area
 
-    peak = float(np.max(table.package.offaxis_psfs))
+    peak = float(np.max(package.offaxis_psfs))
     source = 0.0
     radius = reach * rng.uniform(0, 1, 40)
     angle = rng.uniform(0, 2 * np.pi, 40)

@@ -13,11 +13,11 @@ from weakref import finalize
 
 import numpy as np
 from astropy.io import fits
-from optixstuff.apertures import DEFAULT_APERTURE_RULE
 
 from .datasets import fetch_yip, yip_exists
 from .delivery.format import delivery_header, detect_delivery, select_plane
 from .header import HeaderData
+from .image_table import ImageTable
 from .schema import PRODUCT_FILES, WRITE_LOCK
 
 
@@ -232,19 +232,18 @@ class YIPPackage:
         """Native dimensionless transmission with axes (y, x)."""
         return self._native_array("sky_transmission")
 
-    def prepare(self, rules=(DEFAULT_APERTURE_RULE,), **options):
-        """Prepare the numerical coronagraph from this package.
+    def prepare(self, *, interpolation="blend", sinc_options=None) -> ImageTable:
+        """Read the images and make them ready for ``TableOptics``.
 
         Args:
-            rules: Aperture rules to prepare records for.
-            **options: Further keyword arguments of ``Coronagraph``.
+            interpolation: Reader of the images of points: ``"blend"``, or ``"sinc"`` or
+                ``"auto"`` for a versioned delivery.
+            sinc_options: ``SincOptions`` of the sinc reader; None uses defaults.
 
         Returns:
-            The numerical ``Coronagraph`` prepared from this package.
+            The images, read between the places and diameters that the package holds.
         """
-        from .coronagraph import Coronagraph
-
-        return Coronagraph(self, rules=rules, **options)
+        return ImageTable(self, interpolation=interpolation, sinc_options=sinc_options)
 
 
 def open_yip(path_or_name, *, product_id=None, filenames=None) -> YIPPackage:

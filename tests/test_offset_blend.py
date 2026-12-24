@@ -10,7 +10,7 @@ from hwoutils.testing import ulps
 from optixstuff.grids import Image, Measure, PixelGrid
 
 from yippy._blend import OffsetBlend
-from yippy._offax import LayoutKind
+from yippy._layout import LayoutKind
 
 # The offsets of a public quadrant package beside its mask, on a stamp that ends at 10.
 SPARSE_LOD = (0.0, 0.695, 1.017, 1.602, 2.863, 5.303, 8.0)
@@ -25,14 +25,13 @@ def sparse(tmp_path_factory):
 
 @eqx.filter_jit
 def _read(table, at):
-    return table.source_psfs(500.0, *at).image.data[0]
+    return table.read_point(*at)[0].data
 
 
 def _in_proportion(table):
     """Return a table whose images are mixed in proportion to the distance."""
-    backend = table._offaxis_backend
-    blend = OffsetBlend(backend.flat_offsets, backend.type)
-    return eqx.tree_at(lambda t: t._offaxis_backend.blend, table, blend)
+    blend = OffsetBlend(table.points.offsets, table.points.layout)
+    return eqx.tree_at(lambda t: t.points.blend, table, blend)
 
 
 def test_light_between_offsets(sparse):
@@ -98,30 +97,39 @@ def test_mask_that_differs_between_directions(tmp_path, mask, angles, places, er
     assert worst > error
 
 
-@pytest.mark.parametrize("kind", ["axis", "rings"])
+@pytest.mark.parametrize("kind", ["axis", "rings", "full"])
 def test_delivered_offset_is_exact(tmp_path, sparse, kind):
     """Fails if a delivered offset does not give its image, or has no slope there.
 
-    The image is equal to the last bit, mirrored where the source is. A fit passes
-    through every ring and every angle, so the weights must have a slope on them, the
-    one beside them on one side, and up to them. The axes of a quadrant are angles too.
+    The image is equal to the last bit, mirrored where the source is unless the table
+    is full, which has its own image there. A fit passes through every ring and every
+    angle, so the weights and the image must have a slope on them, the one beside them
+    on one side, and up to them. The axes of a quadrant are angles too.
     """
     table, at = sparse, (1.602, 0.0)
-    if kind == "rings":
-        table = cf.write_closed_form(tmp_path / "rings", cf.rings((0.9, 1.6, 3.0)))
+    if kind != "axis":
+        turn = (0, 30, 60, 90) if kind == "rings" else range(0, 360, 30)
+        mask = 6 if kind == "rings" else cf.ONE_SIDED
+        offsets = cf.rings((0.9, 1.6, 3.0), turn)
+        table = cf.write_closed_form(
+            tmp_path / kind, offsets, removed=mask, diameters_lod=(0.0, 0.1)
+        )
         at = tuple(cf.rings((1.6,))[2])
-    backend = table._offaxis_backend
-    offsets = np.asarray(backend.flat_offsets)
-    index = int(np.argmin(np.hypot(*(offsets - at).T)))
-    stored = backend.flat_psfs[index] / table.grid.pixel_area
-    np.testing.assert_array_equal(_read(table, at), stored)
-    np.testing.assert_array_equal(_read(table, (-at[0], at[1])), stored[:, ::-1])
+    points, offsets = table.points, table.points.offsets
+
+    def stored(x, y):
+        index = int(np.argmin(np.hypot(*(np.asarray(offsets) - (x, y)).T)))
+        return points.images[index] / table.grid.pixel_area
+
+    opposite = stored(-at[0], at[1]) if kind == "full" else stored(*at)[:, ::-1]
+    np.testing.assert_array_equal(_read(table, at), stored(*at))
+    np.testing.assert_array_equal(_read(table, (-at[0], at[1])), opposite)
 
     @eqx.filter_jit
     def slope(radius, angle, argnum):
-        return jax.jacfwd(lambda *at: backend.blend(*at)[1], argnum)(radius, angle)
+        return jax.jacfwd(lambda *at: points.blend(*at)[1], argnum)(radius, angle)
 
-    ring, tiny = float(np.hypot(*offsets[index])), 1e-7
+    ring, tiny = float(np.hypot(*at)), 1e-7
     before, near, here, after = (
         slope(jnp.asarray(radius), jnp.asarray(0.3), 0)
         for radius in (ring - 1e-3, ring - tiny, ring, ring + tiny)
@@ -133,8 +141,18 @@ def test_delivered_offset_is_exact(tmp_path, sparse, kind):
         for angle in np.radians([0, 30, 60, 90]):
             there = slope(jnp.asarray(2.0), jnp.asarray(angle), 1)
             np.testing.assert_allclose(jnp.abs(there), jnp.abs(inner), rtol=0.05)
-    total = eqx.filter_jit(jax.grad(lambda r: jnp.sum(_read(table, (r, 0.0)))))
-    assert np.isfinite(float(total(jnp.asarray(0.0))))
+    weigh = np.random.default_rng(0).normal(size=table.grid.shape)
+    total = eqx.filter_jit(
+        jax.grad(lambda x, y: jnp.sum(weigh * _read(table, (x, y))), argnums=(0, 1))
+    )
+    assert np.all(np.isfinite(total(0.0, 0.0)))
+    # A corner of four ways of mixing: along the ring and across it, on both sides.
+    angle = np.arctan2(at[1], at[0])
+    on, *beside = (
+        np.array(total((ring + d) * np.cos(angle + e), (ring + d) * np.sin(angle + e)))
+        for d, e in ((0, 0), *((d, e) for d in (tiny, -tiny) for e in (tiny, -tiny)))
+    )
+    assert min(np.max(np.abs(on - near)) for near in beside) < 1e-4 * np.max(np.abs(on))
 
 
 GRID = PixelGrid.focal(144, 1 / 12, cf.FRAME)

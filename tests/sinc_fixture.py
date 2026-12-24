@@ -31,9 +31,6 @@ def write_delivery(root, *, full=False, npix=4):
         max_offset_lod=1.0,
         offset_step_lod=0.5,
     )
-    for name in ("stellar_intens.fits", "sky_trans.fits"):
-        with fits.open(root / "legacy" / name, mode="update") as hdus:
-            hdus[0].header["LAMBDA"] = (400.0, "nm")
     axis = np.arange(-16, 17) if full else np.arange(18)
     ix, iy = np.meshgrid(axis, axis, indexing="xy")
     indices = np.column_stack((ix.ravel(), iy.ravel()))

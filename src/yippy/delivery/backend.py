@@ -1,26 +1,21 @@
 """Dynamic fixed-product backend for versioned intensity deliveries."""
 
-import warnings
 from typing import Any
 
-import astropy.units as u
 import equinox as eqx
 import jax
 import jax.numpy as jnp
-import numpy as np
-from hwoutils.leaves import as_bulk_leaf, as_float_leaf, canonical, is_traced
-from hwoutils.precision import like
-from lod_unit import lod
-from optixstuff.grids import Measure, PixelGrid
+from hwoutils.leaves import as_bulk_leaf, as_float_leaf, is_traced
+from hwoutils.precision import float_dtype, like
+from optixstuff.grids import Image, Measure, PixelGrid
 from sinchole.evidence import Reason
 from sinchole.geometry import array_namespace
 from sinchole.reader import require_read
 
 from .._blend import OffsetBlend
 from .._jax_funcs import synthesize_psf
-from .._offax import LayoutKind
+from .._layout import LayoutKind
 from ..interpolation import InterpolationRead, blend_read
-from ..sampling import fraction_image
 
 # Construction/query fallbacks allowed for declared complete full rectangles.
 _FALLBACK_MASK = int(
@@ -45,17 +40,12 @@ class DeliveryBackend(eqx.Module):
     auto refusal returns statuses/NaNs because midpoint-aware blend is unavailable.
 
     Attributes:
-        training_nodes: Stored PSFs of a prefiltered reader in row-major lattice order,
-            or None.
         reader: The sinc reader, or None when only blend reads are used.
         blend_nodes: Signed full-grid stored PSFs [node, y, x] for blend reads, or None.
         blend_offsets: Source offsets of ``blend_nodes`` [node, 2] in lambda0/D, or
             None.
         blend: The images around a source and their weights, for blend reads, or None.
-        x_offsets: Lattice x positions of the stored sources, in lambda0/D.
-        y_offsets: Lattice y positions of the stored sources, in lambda0/D.
         conversion: Factor that turns stored intensity into photon fractions per pixel.
-        pitch_lod: Detector pixel pitch in reference lambda/D per pixel.
         measure: Measure of the stored samples.
         grid: Native detector pixel grid.
         psf_shape: Detector array shape (ny, nx) of one stored PSF.
@@ -63,26 +53,18 @@ class DeliveryBackend(eqx.Module):
             ``"auto"``.
         fallback_reasons: Bit mask of the reasons that sent the product to the blend
             route.
-        n_psfs: Number of stored PSFs.
-        type: Backend type tag; ``"sinc"`` for this backend.
     """
 
-    training_nodes: jax.Array | None = eqx.field(converter=as_bulk_leaf)
     reader: Any
     blend_nodes: jax.Array | None = eqx.field(converter=as_bulk_leaf)
     blend_offsets: jax.Array | None
     blend: OffsetBlend | None
-    x_offsets: jax.Array
-    y_offsets: jax.Array
     conversion: float = eqx.field(static=True)
-    pitch_lod: float = eqx.field(static=True)
     measure: Measure = eqx.field(static=True)
     grid: PixelGrid
     psf_shape: tuple[int, int] = eqx.field(static=True)
     requested: str = eqx.field(static=True)
     fallback_reasons: int = eqx.field(static=True)
-    n_psfs: int = eqx.field(static=True)
-    type: str = eqx.field(static=True, default="sinc")
 
     def __init__(self, delivery, reader, requested, fallback_reasons=0):
         """Bind one selected native plane and its photon-unit conversion.
@@ -96,103 +78,26 @@ class DeliveryBackend(eqx.Module):
                 route; 0 when none.
         """
         self.reader = reader
-        self.training_nodes = None
-        if reader is not None and reader.grid.stored == "prefiltered_coefficients":
-            order = np.argsort(
-                delivery.indices[:, 1] * delivery.shape_yx[1] + delivery.indices[:, 0]
-            )
-            self.training_nodes = canonical(
-                delivery.nodes, precision=reader.grid.intensity.dtype
-            )[order]
         full = delivery.manifest["layout"] == "full_rectangle" and (
             reader is None or requested == "auto"
         )
         self.blend_nodes = as_bulk_leaf(delivery.nodes) if full else None
         self.blend_offsets = as_float_leaf(delivery.offsets) if full else None
-        if full and self.training_nodes is not None:
-            self.blend_nodes = self.training_nodes
-            self.blend_offsets = self.blend_offsets[order]
         # In proportion to the distance: the shares of these images are not measured.
         self.blend = OffsetBlend(self.blend_offsets, LayoutKind.FULL) if full else None
-        origin, spacing = (
-            delivery.origin_lod,
-            np.array(delivery.manifest["source_spacing_lod"]),
-        )
-        self.x_offsets = as_float_leaf(
-            origin[0] + spacing[0] * np.arange(delivery.shape_yx[1])
-        )
-        self.y_offsets = as_float_leaf(
-            origin[1] + spacing[1] * np.arange(delivery.shape_yx[0])
-        )
         self.conversion = delivery.conversion
         self.measure = delivery.measure
-        self.pitch_lod = float(delivery.manifest["pixel_scale_lod_xy"][0])
         self.grid = delivery.grid
         self.psf_shape = tuple(delivery.manifest["detector_shape_yx"])
         self.requested = requested
         self.fallback_reasons = fallback_reasons
-        self.n_psfs = len(delivery.nodes)
-
-    @property
-    def pixel_scale_lod(self):
-        """Detector pitch in reference lambda/D per pixel."""
-        return self.pitch_lod * lod / u.pix
-
-    @property
-    def pixel_scale_arcsec(self):
-        """Deprecated alias for pixel_scale_lod, in lambda/D per pixel."""
-        warnings.warn(
-            "pixel_scale_arcsec is deprecated. Use pixel_scale_lod (lambda/D/pixel).",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        return self.pixel_scale_lod
-
-    def get_psf_by_offset_idx(self, x_idx, y_idx):
-        """Return a measured training image for performance diagnostics.
-
-        Args:
-            x_idx: Index of the source along the x lattice axis.
-            y_idx: Index of the source along the y lattice axis.
-
-        Returns:
-            The measured training image in photon fractions on the native detector grid.
-        """
-        if self.reader is not None:
-            index = y_idx * self.x_offsets.size + x_idx
-            image = (
-                self.reader.grid.intensity[0, y_idx, x_idx]
-                if self.training_nodes is None
-                else self.training_nodes[index]
-            )
-        else:
-            offset = jnp.array([self.x_offsets[x_idx], self.y_offsets[y_idx]])
-            index = jnp.argmin(jnp.sum((self.blend_offsets - offset) ** 2, axis=1))
-            image = self.blend_nodes[index]
-        return fraction_image(
-            np.asarray(image) * self.conversion,
-            self.grid,
-            (),
-            self.measure,
-        )
 
     def _blend_image(self, query):
-        size = self.psf_shape[-1]
-        pad = int(1.5 * size)
-        if (size + 2 * pad) % 2:
-            pad += 1
-        fft_size = size + 2 * pad
         return synthesize_psf(
-            query[0],
-            query[1],
-            like(self.pitch_lod, query),
+            *query,
+            self.grid.step,
             self.blend_nodes,
             like(self.blend_offsets, query),
-            jnp.fft.rfftfreq(fft_size, dtype=query.dtype),
-            jnp.fft.fftfreq(fft_size, dtype=query.dtype),
-            pad,
-            False,
-            False,
             LayoutKind.FULL,
             self.blend,
         ) * like(self.conversion, query)
@@ -216,9 +121,7 @@ class DeliveryBackend(eqx.Module):
         if self.reader is not None:
             self.reader.memory.check(self.reader.memory_estimate(1))
             prepared = self.reader.prepare(query)
-        return self._read_query(
-            jnp.asarray(query, dtype=self.x_offsets.dtype), prepared
-        )
+        return self._read_query(jnp.asarray(query, dtype=float_dtype()), prepared)
 
     @eqx.filter_jit
     def _read_query(self, query, prepared):
@@ -309,9 +212,6 @@ class DeliveryBackend(eqx.Module):
             raise ValueError("Coordinates must be equal-length vectors")
         if self.reader is not None:
             estimates = self.reader.memory_estimate(x.size)
-            if self.training_nodes is not None:
-                for key in ("resident", "total"):
-                    estimates[key] += self.training_nodes.nbytes
             estimates["output"] += x.size * 4
             estimates["total"] += x.size * 4
             self.reader.memory.check(estimates)
@@ -322,15 +222,10 @@ class DeliveryBackend(eqx.Module):
         prepared = None if self.reader is None else self.reader.prepare(queries)
         return jax.lax.map(
             lambda pair: self._read_query(*pair),
-            (jnp.asarray(queries, dtype=self.x_offsets.dtype), prepared),
+            (jnp.asarray(queries, dtype=float_dtype()), prepared),
         )
 
-    def _require(self, result):
-        if self.reader is not None and not is_traced(result.accepted):
-            require_read(result)
-        return result.intensity
-
-    def create_psf(self, x_lod, y_lod):
+    def create_psf(self, x_lod, y_lod) -> Image:
         """Return photon fractions, raising eagerly on a refused query.
 
         Args:
@@ -340,39 +235,16 @@ class DeliveryBackend(eqx.Module):
         Returns:
             The PSF image of the source in photon fractions on the native detector grid.
         """
-        return fraction_image(
-            self._require(self.create_psf_with_info(x_lod, y_lod)),
+        result = self.create_psf_with_info(x_lod, y_lod)
+        if self.reader is not None and not is_traced(result.accepted):
+            require_read(result)
+        cells = self.measure == Measure.integral()
+        image = Image(
+            result.intensity,
             self.grid,
             (),
-            self.measure,
+            Measure.integral(),
+            "stellar_flux_fraction",
+            reconstruction="nearest" if cells else "band_limited",
         )
-
-    def create_psfs(self, x_lod, y_lod):
-        """Return photon fractions for a vector of source coordinates.
-
-        Args:
-            x_lod: Source x positions in lambda0/D, a vector of length N.
-            y_lod: Source y positions in lambda0/D, a vector of the same length.
-
-        Returns:
-            PSF images in photon fractions on the native detector grid, with a leading
-            source axis of length N.
-        """
-        return fraction_image(
-            self._require(self.create_psfs_with_info(x_lod, y_lod)),
-            self.grid,
-            ("source",),
-            self.measure,
-        )
-
-    def __call__(self, x, y):
-        """Accept reference-unit quantities at the host compatibility boundary.
-
-        Args:
-            x: Source x position in reference lambda/D; a quantity or a float.
-            y: Source y position in reference lambda/D; a quantity or a float.
-
-        Returns:
-            The PSF image of the source, as returned by ``create_psf``.
-        """
-        return self.create_psf(getattr(x, "value", x), getattr(y, "value", y))
+        return image if cells else image.density("grid")

@@ -15,9 +15,9 @@ def test_admitted_delivery_holds_strong_leaves(tmp_path):
     delivery read through the blend route. Exact: empty violation tuples.
     """
     write_delivery(tmp_path / "quadrant")
-    _, backend, _ = route_interpolation(tmp_path / "quadrant", "sinc", None, None)
+    _, backend, _ = route_interpolation(tmp_path / "quadrant", "sinc")
     write_delivery(tmp_path / "full", full=True)
-    _, blended, _ = route_interpolation(tmp_path / "full", "auto", None, None)
+    _, blended, _ = route_interpolation(tmp_path / "full", "auto")
     grid = backend.reader.grid
     trees = (
         grid.products,
@@ -29,4 +29,4 @@ def test_admitted_delivery_holds_strong_leaves(tmp_path):
     )
     for tree in trees:
         assert check_tree(tree) == (), type(tree).__name__
-    assert blended.blend_nodes is not None and backend.training_nodes is None
+    assert blended.blend_nodes is not None and backend.blend_nodes is None
