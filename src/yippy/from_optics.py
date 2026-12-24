@@ -112,14 +112,18 @@ class _Views:
         return self._seen[key]
 
 
-def _sky(optics, nodes, weights, grid):
-    """Return the transmission of an even sky at the points of ``grid``."""
+def _sky(optics, nodes, weights, grid, reach_arcsec):
+    """Return the transmission of an even sky at the points of ``grid``.
+
+    An optic that does not know it within the reach of the sources is refused. The
+    margin around them, and most of all its corners, may lie beyond what it knows.
+    """
     light = jnp.asarray(weights)
     image = optics.uniform(light, jnp.asarray(nodes), grid)
-    if np.any(
-        np.asarray(image.status) & (PIXEL_UNKNOWN | SOURCE_UNKNOWN | SOURCE_LEFT_OUT)
-    ) or not np.all(np.isfinite(image.data)):
-        raise ValueError("unknown sky transmission")
+    near = np.hypot(*(np.asarray(axis) for axis in grid.coordinates())) <= reach_arcsec
+    words = np.where(near, np.asarray(image.status), 0)
+    if np.any(words & (PIXEL_UNKNOWN | SOURCE_UNKNOWN | SOURCE_LEFT_OUT)):
+        raise ValueError("the optic does not know its sky within the reach")
     return np.asarray(image.data) / arcsec2rad**2
 
 
@@ -535,8 +539,8 @@ def _measure(path, views, lod, reach, largest, rng):
     # Its own edge pixels need samples beyond the delivered table.
     side = min(grid.shape[0], 2 * int(reach * lod / grid.step))
     field = PixelGrid.regular((side, side), grid.step, "arcsec")
-    direct = _sky(views._optics, views._nodes, views._weights, field)
-    stored = _sky(reader, nodes, [1.0], field)
+    direct = _sky(views._optics, views._nodes, views._weights, field, reach * lod)
+    stored = _sky(reader, nodes, [1.0], field, reach * lod)
     return source, star, float(np.max(np.abs(stored - direct)))
 
 
@@ -611,7 +615,7 @@ def write_optics(
     views = _Views(optics, nodes, weights, grid)
 
     def sky_at(points):
-        return _sky(optics, nodes, weights, points)
+        return _sky(optics, nodes, weights, points, reach_lod * lod)
 
     blue = lod * band.low_nm / center
     sky, sky_error, round_sky = _sky_map(sky_at, grid, blue, error, rng)
