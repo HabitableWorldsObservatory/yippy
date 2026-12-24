@@ -490,23 +490,6 @@ class BlendSceneOperator(AbstractSceneOperator):
         )
 
     @staticmethod
-    def size_bytes(backend, grid, mask=None):
-        """Resident, scratch and total bytes of the operator, from shapes alone.
-
-        Args:
-            backend: The blend backend holding the stored PSFs and offsets.
-            grid: Source grid, as for ``from_backend``.
-            mask: Optional boolean [sy, sx] mask of the sources to read; the default
-                reads every source.
-
-        Returns:
-            Dict with the bytes ``resident`` in the operator, the ``scratch`` needed to
-            build or render, and their ``total``.
-        """
-        plan = BlendSceneOperator._build_plan(backend, grid, mask)
-        return BlendSceneOperator._size_from_plan(plan, backend)
-
-    @staticmethod
     def _build_plan(backend, grid, mask=None):
         """Build the blend plan that sizes an operator and then builds it.
 

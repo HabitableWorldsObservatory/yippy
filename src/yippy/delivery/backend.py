@@ -148,11 +148,6 @@ class DeliveryBackend(eqx.Module):
         )
         return self.pixel_scale_lod
 
-    @property
-    def max_offset_in_image(self):
-        """Largest positive detector pixel-center offset in reference units."""
-        return self.grid.center_x * self.pitch_lod * lod
-
     def get_psf_by_offset_idx(self, x_idx, y_idx):
         """Return a measured training image for performance diagnostics.
 
