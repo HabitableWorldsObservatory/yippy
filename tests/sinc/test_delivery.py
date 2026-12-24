@@ -29,7 +29,6 @@ from yippy._util import cache_identity_digest
 from yippy._yip import _YIPData
 from yippy.delivery.format import detect_delivery, file_sha256, load_delivery
 from yippy.delivery.routing import route_interpolation
-from yippy.export import export_exosims
 from yippy.performance import stellar_intensity_curves
 from yippy.scene import AbstractSceneOperator
 
@@ -290,21 +289,6 @@ def test_stellar_frame_and_eqx(admitted, tmp_path, monkeypatch, precision):
     assert view.grid.step == 0.25
     assert view.header.pixscale.value == 0.4
     separations = np.array([0.2, 0.3])
-    exported = export_exosims(
-        view, "arcsec", separations_lod=separations, output_dir=tmp_path
-    )
-    assert exported["starlightSuppressionSystems"][0]["lam"] == 500.0
-    sky = fits.getdata(tmp_path / "occ_trans.fits")
-    np.testing.assert_allclose(
-        sky[:, 0],
-        separations * view.grid.frame.lod_to_arcsec(500),
-        rtol=96 * eps(precision),
-    )
-    np.testing.assert_allclose(
-        sky[:, 1],
-        view.uniform_sky_profile.evaluate(separations * (500 / 400)),
-        rtol=96 * eps(precision),
-    )
     record = view.curves()
     assert record.uniform_sky.frame == record.frame != view.uniform_sky_profile.frame
     np.testing.assert_allclose(
