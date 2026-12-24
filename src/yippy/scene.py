@@ -61,7 +61,7 @@ class _BlendPlan:
         padded = npix + 2 * blend_pad(npix)
         build = _PRESHIFT_CHUNK * padded * padded * itemsize * 4
         render = 4 * len(self.flips) * self.n_fft * self.n_fft * itemsize
-        return table + entries + max(build, render)
+        return table + entries + max(build + table, render)
 
 
 @partial(jax.jit, static_argnames=("step", "layout"))

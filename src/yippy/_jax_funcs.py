@@ -13,10 +13,9 @@ def _safe_hypot(x, y):
     The value is unchanged; at the origin the radius has a cusp and the
     derivative is taken as zero instead of NaN.
     """
-    r2 = x**2 + y**2
-    positive = r2 > 0
-    safe_radius = jnp.sqrt(jnp.where(positive, r2, like(1, r2)))
-    return jnp.where(positive, safe_radius, like(0, r2))
+    origin = (x == 0) & (y == 0)
+    radius = jnp.hypot(jnp.where(origin, 1.0, x), y)
+    return jnp.where(origin, 0.0, radius)
 
 
 def clamp_to_radius(x, y, radius):

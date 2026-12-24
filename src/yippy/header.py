@@ -149,6 +149,8 @@ class HeaderData:
         """
         # Define a regex pattern for commonly expected units
         unit_patterns = {
+            "pix": u.pix,
+            "pixel": u.pix,
             "nm": u.nm,
             "micron": u.micron,
             "microns": u.micron,
@@ -295,6 +297,10 @@ class HeaderData:
         def number(key, default_unit, unit):
             return HeaderData.get_header_value(header, key, default_unit, unit)
 
+        if "PIXSCALE" in header and re.search(
+            r"\b(?:arcsec|mas|uas|deg|arcmin|rad)\b", header.comments["PIXSCALE"], re.I
+        ):
+            raise ValueError("PIXSCALE must be in lambda/D per pixel")
         return HeaderData(
             simple=header.get("SIMPLE", False) in (True, "T"),
             bitpix=int(header.get("BITPIX", 0)),

@@ -34,8 +34,8 @@ def _hull_halfplanes(offsets, layout):
         points = np.vstack([points, points * [1.0, -1.0]])
     try:
         hull = ConvexHull(points)
-    except QhullError:
-        return None
+    except QhullError as exc:
+        raise ValueError("The sources must span a two-dimensional hull") from exc
     # Each row of equations is (normal_x, normal_y, offset) with n . p + c <= 0.
     return tuple(map(HostGrid, (*hull.equations[:, :2].T, -hull.equations[:, 2])))
 
@@ -179,19 +179,22 @@ class PointImages(eqx.Module):
             moved stamps for the kernel that samples them. An end that no image leaves
             is infinite.
         """
-        step = self.grid.step
-        x, y = (jnp.asarray(v, self.offsets.dtype) for v in (x, y))
-        _, weights, *shifts = read_plan(
-            x, y, step, self.offsets, self.layout, self.blend
-        )
-        ends = np.reshape(self.grid.extent(), (2, 2))
-        window = []
-        for (low, high), at, shift in zip(ends, (x, y), shifts, strict=True):
-            moved = jnp.where(weights > 0, _whole_pixel_shift(shift), 0)
-            if self.layout != LayoutKind.FULL:
-                moved = jnp.where(at < 0, -moved, moved)
-            up, down = jnp.max(moved), jnp.min(moved)
-            low = jnp.where(up > 0, low + (up + 2) * step, -jnp.inf)
-            high = jnp.where(down < 0, high + (down - 2) * step, jnp.inf)
-            window += [low, high]
-        return jnp.stack(window)
+        return blend_window(self.grid, self.offsets, self.layout, self.blend, x, y)
+
+
+def blend_window(grid, offsets, layout, blend, x, y):
+    """Return the common bounds of the shifted stamps with nonzero weight."""
+    step = grid.step
+    x, y = (jnp.asarray(v, offsets.dtype) for v in (x, y))
+    _, weights, *shifts = read_plan(x, y, step, offsets, layout, blend)
+    ends = np.reshape(grid.extent(), (2, 2))
+    window = []
+    for (low, high), at, shift in zip(ends, (x, y), shifts, strict=True):
+        moved = jnp.where(weights > 0, _whole_pixel_shift(shift), 0)
+        if layout != LayoutKind.FULL:
+            moved = jnp.where(at < 0, -moved, moved)
+        up, down = jnp.max(moved), jnp.min(moved)
+        low = jnp.where(up > 0, low + (up + 2) * step, -jnp.inf)
+        high = jnp.where(down < 0, high + (down - 2) * step, jnp.inf)
+        window += [low, high]
+    return jnp.stack(window)
