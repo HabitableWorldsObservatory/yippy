@@ -8,6 +8,7 @@ from astropy.io import fits
 from synthetic_yip import write_synthetic_yip
 
 from yippy import lod_inscribed_to_circumscribed, open_yip, write_yip
+from yippy.header import HeaderData
 from yippy.schema import PRODUCT_FILES
 from yippy.writer import yip_header
 
@@ -112,3 +113,32 @@ def test_header_facts(tmp_path):
     assert yip_header(table.grid, pupil_id="N")["PUPIL_ID"] == "N"
     with pytest.raises(ValueError, match="non-empty"):
         yip_header(table.grid, pupil_id="")
+
+
+@pytest.mark.parametrize(
+    ("card", "value", "comment", "field", "due"),
+    [
+        ("LAMBDA", 5500.0, "[Angstrom] central wavelength", "lambda0_nm", 550.0),
+        ("LAMBDA", 5500.0, "central wavelength, Angstrom", "lambda0_nm", 550.0),
+        ("LAMBDA", 5.5e-7, "[m]", "lambda0_nm", 550.0),
+        ("JITTER", 300.0, "[uas]", "jitter_mas", 0.3),
+        ("WFE", 0.012, "[nm]", "wfe_pm", 12.0),
+        ("D", 7.2, "[meters]", "diameter_m", 7.2),
+        ("LAMBDA", 0.55, "central wavelength", "lambda0_nm", 550.0),
+    ],
+)
+def test_the_unit_of_a_card_is_the_one_that_it_states(card, value, comment, field, due):
+    """Fails if a unit is passed over and the default takes its place.
+
+    Read as micrometers, 5500 Angstrom would be 5.5 mm. The last card states none.
+    """
+    header = fits.Header([(card, value, comment)])
+    read = getattr(HeaderData.from_fits_header(header), field)
+    np.testing.assert_allclose(read, due, rtol=1e-12)
+
+
+def test_a_card_in_an_unknown_unit_is_refused():
+    """Fails if a unit that nobody knows is taken for the default."""
+    header = fits.Header([("LAMBDA", 0.55, "[furlogs]")])
+    with pytest.raises(ValueError, match="furlogs"):
+        HeaderData.from_fits_header(header)

@@ -129,28 +129,23 @@ class HeaderData:
 
     @staticmethod
     def extract_unit(comment: str, default_unit: u.Unit, key: str) -> u.Unit:
-        """Extract a unit from the comment string of a FITS header entry.
+        """Return the unit that the comment of a FITS card names.
 
-        This attempts to read the FITS header comment and search for an astropy
-        Unit. This seems fairly robust, but it may not catch all cases in which
-        case a warning is raised. It is also possible that the unit is not
-        explicitly stated in the comment, in which case a default unit is
-        returned.
+        A unit in square brackets is read as astropy reads it, so any unit can stand
+        there. Without brackets the comment is searched for the usual names.
 
         Args:
             comment: The comment string associated with a FITS header key.
-            default_unit: The default unit to return if no unit is found in the
-                comment.
+            default_unit: The unit when the comment names none.
             key: The key of the header entry to extract the unit from.
 
         Returns:
-            The extracted astropy unit or the default unit if no recognizable
-            unit is found.
+            The unit, or the default, with a warning in the log, when the comment names
+            none.
 
         Raises:
-            Warning:
-                Logs a warning if no unit could be extracted and the default
-                unit is used.
+            ValueError: If the brackets hold something that is no unit. The default in
+                its place could be wrong by many powers of ten.
         """
         # Define a regex pattern for commonly expected units
         unit_patterns = {
@@ -167,7 +162,23 @@ class HeaderData:
             "deg": u.deg,
             "mas": u.mas,
             "pm": u.pm,
+            "uas": u.uas,
+            "angstrom": u.AA,
+            "angstroms": u.AA,
+            "meters": u.m,
         }
+
+        bracket = re.search(r"\[([^\]]*)\]", comment)
+        if bracket and bracket[1].strip():
+            name = bracket[1].strip()
+            if name.lower() in unit_patterns:
+                return unit_patterns[name.lower()]
+            try:
+                return u.Unit(name)
+            except ValueError as exc:
+                raise ValueError(
+                    f"{key} is stated in {name!r}, which is no unit"
+                ) from exc
 
         # Match for patterns that look like compound units, e.g., "mas/pixel"
         compound_unit_pattern = r"\b(\w+)/(\w+)\b"
