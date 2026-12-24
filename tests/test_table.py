@@ -78,6 +78,7 @@ def test_a_file_holds_the_optic(table_2d, tmp_path):
         cwd=tmp_path,
         env=os.environ | {"JAX_ENABLE_X64": x64},
         check=True,
+        timeout=300,
     )
     other, image = load(tmp_path / "image.fit")
     assert difference(optic, other) is None
