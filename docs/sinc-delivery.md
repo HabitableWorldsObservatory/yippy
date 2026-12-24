@@ -13,7 +13,7 @@ parser reads and which it only carries along.
 Use `open_yip(path).prepare(interpolation="sinc")` to require an admitted
 table. With `"auto"`, yippy can fall back to the blend for a full rectangle.
 A quadrant delivery has no blend fallback. A damaged file or a conflicting
-header raises an error in either mode. Check `coro.interpolation_info` for
+header raises an error in either mode. Check `interpolation_info` of the table for
 the selected backend and the reason for a fallback.
 
 For multiple planes, select one with `open_yip(path, product_id=...)`.
@@ -46,7 +46,7 @@ from yippy.delivery.routing import route_interpolation
 jax.config.update("jax_enable_x64", True)
 
 path = "path/to/delivery"  # an unpacked sinc delivery directory
-_, backend, info = route_interpolation(path, "sinc", None, None)
+_, backend, info = route_interpolation(path, "sinc")
 psf = backend.create_psf(3.9425, 5.415)
 ```
 
