@@ -141,6 +141,14 @@ def test_a_card_in_an_unknown_unit_is_refused():
     """Fails if a unit that nobody knows is taken for the default."""
     with pytest.raises(ValueError, match="PIXSCALE"):
         HeaderData.from_fits_header(fits.Header([("PIXSCALE", 20.0, "mas/pixel")]))
+    # With a wavelength and a diameter an angle has one meaning: 20.626 mas at 600 nm
+    # and 6 m is one lambda/D.
+    angle = fits.Header(
+        [("PIXSCALE", 10.313, "mas/pixel"), ("LAMBDA", 0.6, "um"), ("D", 6.0, "m")]
+    )
+    np.testing.assert_allclose(
+        HeaderData.from_fits_header(angle).pixscale_lod, 0.5, rtol=1e-4
+    )
     both = fits.Header([("PIXSCALE", 0.25, "in lambda0/D, which is 18.9 mas")])
     assert HeaderData.from_fits_header(both).pixscale_lod == 0.25
     header = fits.Header([("LAMBDA", 0.55, "[furlogs]")])
