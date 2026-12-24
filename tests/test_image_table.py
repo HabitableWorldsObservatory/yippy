@@ -184,6 +184,23 @@ def test_refuse_a_table_that_cannot_be_mirrored(offsets, center, error):
         PointImages(np.ones((2, 8, 8)), np.array(offsets), grid)
 
 
+@pytest.mark.parametrize("axis", [0, 1], ids=["x", "y"])
+def test_a_quadrant_without_its_axes_is_mirrored(axis):
+    """Fails if a source on an axis is read from the images of one side alone.
+
+    The offsets start half a lambda/D from each axis. The mask makes the images uneven
+    about their sources, but the image of a source on an axis is even about it.
+    """
+    grid = PixelGrid.focal(32, 0.25, cf.FRAME)
+    image = cf.images(*(np.asarray(v) for v in grid.coordinates()))
+    offsets = np.stack(np.meshgrid([0.5, 1.5, 2.5], [0.5, 1.5, 2.5]), -1).reshape(-1, 2)
+    stored = np.stack([image(*at) for at in offsets]) * grid.pixel_area
+    at = np.roll([1.3, 0.0], axis)
+    read = np.asarray(PointImages(stored, offsets, grid).image(*at).data)
+    even = np.flip(read, axis=axis)
+    np.testing.assert_allclose(read, even, rtol=0, atol=ulps(256, read.max()))
+
+
 def test_another_table_of_one_shape_compiles_nothing(tmp_path, table_2d):
     """Fails if the places of a table are constants of the program that plans a scene.
 
