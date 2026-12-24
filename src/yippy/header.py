@@ -39,7 +39,8 @@ class HeaderData:
         design: Optical design name from DESIGN.
         diameter_m: Circumscribed telescope diameter from D, in m.
         diameter_inscribed_m: Inscribed telescope diameter from D_INSC, in m.
-        pixscale_lod: Pixel scale from PIXSCALE, in lambda/D per pixel.
+        pixscale_lod: Pixel scale from PIXSCALE, in lambda/D per pixel. A card in an
+            angle is converted with LAMBDA and D.
         lambda0_nm: Reference wavelength from LAMBDA, in nm (card default um).
         minlam_nm: Shortest bandpass wavelength from MINLAM, in nm (card default um).
         maxlam_nm: Longest bandpass wavelength from MAXLAM, in nm (card default um).
@@ -295,10 +296,18 @@ class HeaderData:
         def number(key, default_unit, unit):
             return HeaderData.get_header_value(header, key, default_unit, unit)
 
-        scale = header.comments["PIXSCALE"] if "PIXSCALE" in header else ""
-        angle = re.search(r"\b(?:arcsec|mas|uas|deg|arcmin|rad)\b", scale, re.I)
-        if angle and not re.search(r"/\s*D\b", scale):
-            raise ValueError("PIXSCALE must be in lambda/D per pixel")
+        diameter_m, lambda0_nm = number("D", u.m, u.m), number("LAMBDA", u.um, u.nm)
+        pitch, comment = None, ""
+        if "PIXSCALE" in header:
+            pitch, comment = float(header["PIXSCALE"]), header.comments["PIXSCALE"]
+        angle = re.search(r"\b(?:arcsec|mas|uas|deg|arcmin|rad)\b", comment, re.I)
+        if angle and not re.search(r"/\s*D\b", comment):
+            if diameter_m is None or lambda0_nm is None:
+                raise ValueError(
+                    "PIXSCALE is an angle, and the header lacks the LAMBDA or the D "
+                    "that turn it into lambda/D per pixel"
+                )
+            pitch *= u.Unit(angle[0].lower()).to(u.rad) * diameter_m / lambda0_nm * 1e9
         return HeaderData(
             simple=header.get("SIMPLE", False) in (True, "T"),
             bitpix=int(header.get("BITPIX", 0)),
@@ -307,12 +316,10 @@ class HeaderData:
             naxis2=int(header.get("NAXIS2", 0)),
             naxis3=int(header.get("NAXIS3", 0)),
             design=header.get("DESIGN", ""),
-            diameter_m=number("D", u.m, u.m),
+            diameter_m=diameter_m,
             diameter_inscribed_m=number("D_INSC", u.m, u.m),
-            pixscale_lod=(
-                None if "PIXSCALE" not in header else float(header["PIXSCALE"])
-            ),
-            lambda0_nm=number("LAMBDA", u.um, u.nm),
+            pixscale_lod=pitch,
+            lambda0_nm=lambda0_nm,
             minlam_nm=number("MINLAM", u.um, u.nm),
             maxlam_nm=number("MAXLAM", u.um, u.nm),
             sample_kind=header.get("SAMPKIND", "point"),
