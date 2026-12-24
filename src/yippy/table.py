@@ -9,12 +9,12 @@ import jax.numpy as jnp
 import numpy as np
 from hwoutils.constants import arcsec2rad, two_pi
 from hwoutils.leaves import as_float_leaf
-from hwoutils.memory import DEFAULT_MAX_BYTES
+from hwoutils.memory import DEFAULT_MAX_BYTES, MemoryLimit
 from hwoutils.numerics import within
 from hwoutils.precision import require_float64
 from jaxtyping import Array, ArrayLike
 from optixstuff.grids import Image as NativeImage
-from optixstuff.grids import Measure, PixelGrid, can_reconstruct, coverage, resample
+from optixstuff.grids import PixelGrid, coverage, resample
 from optixstuff.light import (
     PIXEL_UNKNOWN,
     SOURCE_LEFT_OUT,
@@ -30,10 +30,10 @@ from optixstuff.spectral import Band, within_band
 
 from ._blend import EDGE_LOD
 from ._jax_funcs import _safe_hypot
-from ._offjax import OffJAX
+from ._points import PointImages
 from ._sky_trans import average_sky
-from .coronagraph import Coronagraph
-from .sampling import fraction_image
+from .image_table import ImageTable
+from .sampling import density_image
 from .scene import BlendSceneOperator
 
 _MAX_READS = 4096
@@ -47,6 +47,10 @@ _BLEND_ERROR = 1e-3  # tol: accuracy, blend of delivered images between sources
 it: up to 9e-4 at 1 to 3 lambda/D and 6e-6 at 14 on a public table."""
 
 _ROUND = 1e-6  # tol: algorithm, relative rounding of a distance in single precision
+
+_WIDER = 1.25
+"""Widest band for a band average, in its own relative width: an image of 10 percent
+used over 12.5 lacks about a fifth of the blur that it lacks over 20."""
 
 _TURN = two_pi * np.arange(6) / 6
 _DISK = np.sqrt(2 / 3) / 2 * np.stack([np.cos(_TURN), np.sin(_TURN)], axis=1)
@@ -130,7 +134,7 @@ class TableOptics(AbstractOptics):
             images of the outermost sources.
     """
 
-    table: Coronagraph
+    table: ImageTable
     band: Band = eqx.field(static=True)
     support: Support
     _placed_nm: float | None = eqx.field(static=True)
@@ -140,7 +144,7 @@ class TableOptics(AbstractOptics):
     _grid: PixelGrid = eqx.field(static=True)
     _own: _Own | None
 
-    def __init__(self, table: Coronagraph, *, band: Band | None = None):
+    def __init__(self, table: ImageTable, *, band: Band | None = None):
         """Bind a prepared package, on the host.
 
         Args:
@@ -150,50 +154,35 @@ class TableOptics(AbstractOptics):
                 assumes.
         """
         require_float64("TableOptics", table)
-        own = table.bandpass
+        own = table.band
         reference = table.grid.frame.reference_wavelength_nm
         self.table = table
         self.band = band or own or Band(reference, reference)
         center, self._shortest_nm = self.band.center_nm, self.band.low_nm
         self._placed_nm = None if self.band.width_nm else center
         if own is not None:
-            table.check_bands((self.band,))
+            width, most = (b.width_nm / b.center_nm for b in (self.band, own))
+            if width > _WIDER * most * (1 + 4 * np.finfo(float).eps):
+                raise ValueError(
+                    f"the band has a fractional width of {width:.4g}, and one average "
+                    f"over {most:.4g} serves up to {_WIDER} times that: split the band"
+                )
             # LAMBDA need not be the center of the table's own band.
             self._placed_nm = reference * center / own.center_nm
             self._shortest_nm = own.low_nm * center / own.center_nm
-        self._check_samples(reference / own.low_nm if own else 1.0)
-        radii = np.hypot(*np.asarray(table.package.offsets_xy_lod, dtype=float).T)
+        radii = np.hypot(*table.offsets_xy_lod.values.T)
         # A star must stay clear of the axis even where an image is delivered on it.
         clear = np.min(radii), np.min(radii[radii > 0])
         self._first_offsets = tuple(float(r) * (1 - _ROUND) for r in clear)
         self.support = self._reach()
-        self._sky = average_sky(table.sky_trans, table._offaxis_backend.type)
+        self._sky = average_sky(table.sky, getattr(table.points, "layout", None))
         native = self._place_cells()
         self._grid = native.to_arcsec(self._placed_nm or self.band.low_nm)
         self._own = self._gather_own(native)
 
-    def _check_samples(self, ratio):
-        """Refuse a table that cannot be read as densities.
-
-        ``ratio`` is the reference wavelength over the shortest one in an image.
-        """
-        table = self.table
-        headers = table.package.header
-        kinds = headers.offaxis_psfs.sample_kind, headers.stellar_intensity.sample_kind
-        if table._offaxis_backend.measure != Measure.density("grid") or kinds != (
-            "point",
-            "point",
-        ):
-            raise ValueError("need SAMPKIND=point, without a pixel integral")
-        for grid in (table.grid, table.stellar_grid, table.sky_trans.grid):
-            if grid.frame != table.grid.frame:
-                raise ValueError("point, stellar and sky images must share a frame")
-            if not can_reconstruct(np.hypot(*np.asarray(grid.basis)) * ratio):
-                raise ValueError("table pitch undersamples the pupil cutoff")
-
     def _reach(self) -> Support:
         """Four lambda/D, or half a delivered image's half-width if that is less."""
-        grid = self.table.package.header.offaxis_psfs.pixel_grid()
+        grid = self.table.grid
         radius = min(4.0, min(grid.shape) * grid.step / 4)
         return Support(
             radius * grid.frame.lod_to_arcsec(self._placed_nm or self.band.high_nm),
@@ -205,55 +194,56 @@ class TableOptics(AbstractOptics):
 
         The images that a point is read from must hold the source and its core.
         """
-        backend, grid = self.table._offaxis_backend, self.table.scene_grid
-        if not isinstance(backend, OffJAX):
+        points, grid = self.table.points, self.table.grid
+        if not isinstance(points, PointImages):
             return grid
-        nodes = np.asarray(backend.flat_offsets)
+        nodes = np.asarray(points.offsets)
         radii = np.hypot(*nodes.T)
-        end = np.min(np.abs(self.table.grid.extent())) - EDGE_LOD
+        end = np.min(np.abs(grid.extent())) - EDGE_LOD
         cut = radii[np.max(np.abs(nodes), axis=1) > end]
         reach = np.max(radii[radii < np.min(cut, initial=np.inf)], initial=0)
-        side = min(grid.shape)
-        for size in range(side, 0, -2):
-            ny, nx = grid.shape
+        for rim in range((grid.shape[0] + 1) // 2):
+            size = grid.shape[0] - 2 * rim
             square = replace(
                 grid,
                 shape=(size, size),
-                center_x=grid.center_x - (nx - size) // 2,
-                center_y=grid.center_y - (ny - size) // 2,
+                center_x=grid.center_x - rim,
+                center_y=grid.center_y - rim,
             )
             # The domain is convex: it holds a square when it holds the corners.
             x, y = (np.asarray(axis)[[0, -1]] for axis in square.regular_axes())
             if np.max(np.hypot(x, y[:, None])) <= reach and np.all(
-                backend.in_source_domain(x, y[:, None])
+                points.in_source_domain(x, y[:, None])
             ):
                 return square
         raise ValueError("the table has no place for a point at the axis")
 
     def _gather_own(self, native) -> _Own | None:
         """Gather the reads of all points, if one image serves every wavelength."""
-        backend = self.table._offaxis_backend
-        if self._placed_nm is None or not isinstance(backend, OffJAX):
+        points = self.table.points
+        if self._placed_nm is None or not isinstance(points, PointImages):
             return None
         x, y = (np.asarray(axis) for axis in native.coordinates())
         placed = np.hypot(x, y) >= self._first_offsets[0]
-        plan = BlendSceneOperator._build_plan(backend, native, placed)
-        size = BlendSceneOperator._size_from_plan(plan, backend)
-        if size["total"] > DEFAULT_MAX_BYTES:
+        try:
+            operator = BlendSceneOperator(
+                points, native, placed, max_bytes=DEFAULT_MAX_BYTES
+            )
+        except MemoryLimit:
             return None
         at = np.stack([x.ravel(), y.ravel()], axis=1)
-        ends = np.array(jax.jit(jax.vmap(lambda x, y: backend.window(x, y)))(*at.T))
+        ends = np.array(jax.jit(jax.vmap(points.window))(*at.T))
         ends[~placed.ravel()] = np.inf, -np.inf, np.inf, -np.inf
         left, right, low, high = ends.T
         room = np.min([at.T - [left, low], [right, high] - at.T], axis=(0, 1))
         radius = float(self.support.radius_arcsec) * (1 + _ROUND)
         near = room * native.frame.lod_to_arcsec(self._placed_nm) <= radius
-        points = np.stack([np.ravel(a) for a in self._grid.coordinates()], axis=1)
+        places = np.stack([np.ravel(a) for a in self._grid.coordinates()], axis=1)
         return _Own(
-            BlendSceneOperator.from_backend(backend, native, mask=placed, _plan=plan),
+            operator,
             as_float_leaf([left.max(), right.min(), low.max(), high.min()]),
             as_float_leaf(ends[near]),
-            as_float_leaf(points[near]),
+            as_float_leaf(places[near]),
         )
 
     @property
@@ -264,7 +254,7 @@ class TableOptics(AbstractOptics):
     @property
     def open_share(self) -> float | None:
         """Share of the disk that the header calls open, or None if it does not say."""
-        obscured = self.table.package.header.offaxis_psfs.obscured
+        obscured = self.table.header.obscured
         return None if obscured is None else 1.0 - float(obscured)
 
     def lod_arcsec(self, wavelength_nm: float) -> float:
@@ -339,7 +329,7 @@ class TableOptics(AbstractOptics):
         require_float64("source", offset, diameter)
         finite = jnp.all(jnp.isfinite(offset))
         table = self.table
-        delivered = table._stellar_ln_interp.x
+        delivered = table.stars.diameters_lod
 
         def read(nm):
             scale = table.grid.frame.lod_to_arcsec(nm)
@@ -348,7 +338,7 @@ class TableOptics(AbstractOptics):
             missing = self.mark_source(False, offset, diameter, grid, pose)
 
             def read_points(points, weights):
-                native, placed, window = self._average_points(nm, points, weights)
+                native, placed, window = self._average_points(points, weights)
                 data, status = self._sample(native, nm, grid, pose)
                 cut = self._is_cut(window, scale, grid, pose)
                 return data, status | jnp.where(cut, missing, 0), placed
@@ -364,14 +354,13 @@ class TableOptics(AbstractOptics):
 
                 def read_star():
                     nearest = jnp.clip(spread, delivered[0], delivered[-1])
-                    native = table.stellar_map(nm, nearest)
+                    native = table.stars.image(nearest)
                     return *self._sample(native, nm, grid, pose), jnp.asarray(True)
 
                 def read_disk():
                     data, status, placed = read_points(at + size * _DISK, _DISK_WEIGHTS)
-                    backend = table._offaxis_backend
-                    if isinstance(backend, OffJAX):
-                        placed = placed & backend.in_source_domain(*at, size / 2)
+                    if isinstance(table.points, PointImages):
+                        placed &= table.points.in_source_domain(*at, size / 2)
                     return data, status, placed
 
                 data, status, placed = jax.lax.cond(centered, read_star, read_disk)
@@ -421,8 +410,8 @@ class TableOptics(AbstractOptics):
                 )
             return super().apply(light, nodes, grid, wavefront, pose, *given)
         scene, table = self._own, self.table
-        native, _ = scene.operator.render(jnp.sum(light, axis=0), self._grid)
-        native = fraction_image(native, table.grid, (), Measure.density("grid"))
+        native = scene.operator.render(jnp.sum(light, axis=0))
+        native = density_image(native, table.grid)
 
         def read(nm):
             data, status = self._sample(native, nm, grid, pose)
@@ -495,26 +484,19 @@ class TableOptics(AbstractOptics):
         cutoff = 1 / self.table.grid.frame.lod_to_arcsec(self._shortest_nm)
         return Image(data, status, grid, axes, "density", cutoff)
 
-    def _average_points(self, nm, points, weights):
+    def _average_points(self, points, weights):
         """Average native images of points.
 
         Returns the average, whether all points have a place, and the window that all
         their images cover.
         """
-        table, backend = self.table, self.table._offaxis_backend
-
-        def read(point):
-            source = table.source_psfs(nm, *point)
-            window = jnp.array([-jnp.inf, jnp.inf, -jnp.inf, jnp.inf])
-            if isinstance(backend, OffJAX):
-                window = backend.window(*point)
-            return source.image, source.valid[0], window
-
-        images, placed, ends = jax.lax.map(read, points)
+        images, placed, ends = jax.lax.map(
+            lambda point: self.table.read_point(*point), points
+        )
         left, right, low, high = ends.T
         window = jnp.stack([left.max(), right.min(), low.max(), high.min()])
-        data = jnp.tensordot(weights, images.data[:, 0], axes=1)
-        return replace(images, data=data, leading_axes=()), jnp.all(placed), window
+        data = jnp.tensordot(weights, images.data, axes=1)
+        return replace(images, data=data), jnp.all(placed), window
 
     @staticmethod
     def _is_cut(window, scale, grid, pose):

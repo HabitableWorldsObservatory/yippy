@@ -94,9 +94,9 @@ def _images(optics, wavelength_nm, separations_lod):
     lod = optics.lod_arcsec(wavelength_nm)
     if isinstance(optics, TableOptics):
         grid = optics.table.grid.to_arcsec(wavelength_nm)
-        sky = optics.table.sky_trans.grid.to_arcsec(wavelength_nm)
+        sky = optics.table.sky.grid.to_arcsec(wavelength_nm)
         if separations_lod is None:
-            x, y = np.asarray(optics.table.package.offsets_xy_lod, dtype=float).T
+            x, y = optics.table.offsets_xy_lod.values.T
             half = (min(grid.shape) - 1) / 2 * grid.step / lod
             cut = y == y[np.argmin(np.abs(y))]
             placed = (x >= optics._first_offsets[0]) & (x <= half)
@@ -138,7 +138,7 @@ def _measure(
     if diameter_arcsec is None:
         diameter_arcsec = 0.0
         if isinstance(optics, TableOptics):
-            smallest = np.asarray(optics.table.package.stellar_diameters_lod).min()
+            smallest = np.asarray(optics.table.stars.diameters_lod).min()
             diameter_arcsec = float(smallest) * optics.lod_arcsec(wavelength_nm)
     nodes = np.array([wavelength_nm])
     circle = _Circle(grid, radius_lod, wavelength_nm, lod)
@@ -284,7 +284,7 @@ def export_exosims(
     obscured = 1.0 - float(optics.open_share)
     if name is None:
         name = (
-            optics.table.package.source.path.name
+            optics.table.name
             if isinstance(optics, TableOptics)
             else type(optics).__name__
         )
@@ -399,10 +399,9 @@ def export_ayo_csv(
             separation_step_lod,
         )
         if isinstance(optics, TableOptics):
-            offsets = np.asarray(optics.table.package.offsets_xy_lod, dtype=float)
             grid = optics.table.grid
             half = (min(grid.shape) - 1) / 2 * grid.step
-            end = min(half, offsets[:, 0].max())
+            end = min(half, optics.table.offsets_xy_lod[:, 0].max())
             placed = separations_lod >= optics._first_offsets[0]
             separations_lod = separations_lod[placed & (separations_lod <= end)]
     separations, curves, *_ = _measure(

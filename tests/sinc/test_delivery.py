@@ -2,11 +2,7 @@
 
 import copy
 import json
-import os
-import shutil
-from dataclasses import replace
-from hashlib import sha256
-from pathlib import Path
+from operator import attrgetter
 
 import equinox as eqx
 import jax
@@ -15,27 +11,21 @@ import numpy as np
 import pytest
 import sinchole as sc
 from astropy.io import fits
-from footprint_truth import assert_stellar_read
-from hwoutils.memory import MemoryLimit
-from hwoutils.numerics import eps, roundoff
-from lod_unit import lod
-from optixstuff.grids import Image, Measure, PixelGrid, resample
+from hwoutils.testing import ulps
+from optixstuff.grids import Measure, PixelGrid
 from sinc_fixture import save_manifest, write_delivery
 from sinchole.evidence import Reason, Status
 from synthetic_yip import write_synthetic_yip
 
 from yippy import SincOptions, open_yip
-from yippy._util import cache_identity_digest
-from yippy._yip import _YIPData
 from yippy.delivery.format import detect_delivery, file_sha256, load_delivery
 from yippy.delivery.routing import route_interpolation
-from yippy.performance import stellar_intensity_curves
-from yippy.scene import AbstractSceneOperator
+from yippy.table import TableOptics
 
 
 @pytest.fixture(scope="module")
 def admitted(tmp_path_factory):
-    """One tiny admitted quadrant and real performance cache for all reads."""
+    """One tiny admitted quadrant for all reads."""
     root = tmp_path_factory.mktemp("sinc")
     metadata = write_delivery(root)
     # Independent-check intake has its own test. Keep the shared reader's
@@ -43,38 +33,79 @@ def admitted(tmp_path_factory):
     metadata["checks"] = []
     metadata["served"]["bounds_lod"] = [[-0.2, 0.2], [-0.2, 0.5]]
     save_manifest(root, metadata)
-    with fits.open(root / "legacy" / "stellar_intens.fits", mode="update") as hdus:
-        columns = np.arange(4) - 1.5
-        hdus[0].data *= 1 + 0.2 * np.cos(2 * np.pi * columns / 4)
 
-    def reject_legacy(*args, **kwargs):
-        raise AssertionError("versioned delivery entered legacy OffJAX intake")
+    def reject(*args, **kwargs):
+        raise AssertionError("a versioned delivery entered the reader of packages")
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr("yippy._yip.OffJAX", reject_legacy)
-        coro = open_yip(root).prepare(interpolation="sinc")
-    yield coro
+        patch.setattr("yippy.image_table.PointImages", reject)
+        table = open_yip(root).prepare(interpolation="sinc")
+    yield table
     jax.clear_caches()
 
 
 def test_unmarked_blend_and_auto(tmp_path):
-    """Legacy auto uses the blend images and flags unsupported layout."""
-    fixture = write_synthetic_yip(
-        tmp_path / "legacy", npix=4, max_offset_lod=1.0, offset_step_lod=0.5
-    )
+    """A package without a manifest is mixed also on "auto", which says why."""
+    fixture = write_synthetic_yip(tmp_path / "legacy", npix=4, max_offset_lod=1.0)
     package = open_yip(fixture.path)
     with pytest.raises(ValueError, match="product_id"):
         open_yip(fixture.path, product_id="mono")
-    blend = package.prepare()
-    auto = package.prepare(interpolation="auto")
+    blend, auto = (package.prepare(interpolation=i) for i in ("blend", "auto"))
     assert auto.interpolation_info.reasons == ("LAYOUT_UNSUPPORTED",)
     np.testing.assert_array_equal(
-        blend.source_psfs(None, 0.3, 0.2).image.data,
-        auto.source_psfs(None, 0.3, 0.2).image.data,
+        blend.read_point(0.3, 0.2)[0].data, auto.read_point(0.3, 0.2)[0].data
     )
-    assert not auto.source_psfs(None, np.nan, 0.0).valid[0]
     with pytest.raises(ValueError, match="versioned"):
         package.prepare(interpolation="sinc")
+
+
+@pytest.mark.parametrize("reader", ["blend", "sinc", "prefiltered"])
+def test_optic_of_a_delivery(tmp_path, reader):
+    """Fails if an optic loses a factor of a delivery or its refusals.
+
+    The images are cosines, so the density of a source at any place is known: the blend
+    is right to 3 percent, the raw kernel and the prefiltered one to 1e-5 of the peak.
+    The stars come from the package beside it, on pixels of 0.4. A source outside the
+    served box has no place, and a changed sample needs no new compilation.
+    """
+    metadata = write_delivery(tmp_path, full=True, npix=24)
+    metadata["served"]["bounds_lod"] = [[-0.5, 0.5], [-0.5, 0.5]]
+    if reader == "prefiltered":
+        metadata["support_extent_D"] = [0.8, 0.8]
+    metadata["checks"] = []
+    save_manifest(tmp_path, metadata)
+    mode = "blend" if reader == "blend" else "sinc"
+    optic = TableOptics(open_yip(tmp_path).prepare(interpolation=mode))
+    assert optic.table.interpolation_info.effective == mode
+    lod = optic.lod_arcsec(500.0)
+    grid = PixelGrid.regular((6, 8), 0.25 * lod, "arcsec")
+    x, y = (np.asarray(axis) / lod for axis in grid.coordinates())
+
+    @eqx.filter_jit
+    @eqx.debug.assert_max_traces(max_traces=1)
+    def read(optic, at, diameter):
+        return optic.columns(at * lod, diameter, jnp.array([500.0]), grid)
+
+    u, v = 0.31, -0.17
+    truth = (1 + 0.2 * np.cos(2 * np.pi * 0.2 * (x - u))) * 1e-3 / 0.25**2
+    truth *= 1 + 0.1 * np.cos(2 * np.pi * 0.3 * (y - v))
+    image = read(optic, jnp.array([u, v]), None)
+    atol = truth.max() * (0.03 if reader == "blend" else 1e-5)
+    np.testing.assert_allclose(image.data * lod**2, truth, rtol=0, atol=atol)
+    assert not np.any(image.status)
+    if reader != "blend":
+        outside = jnp.array([0.6, 0.0])
+        beyond = read(optic, outside, None)
+        marks = optic.mark_source(False, outside * lod, None, grid)
+        np.testing.assert_array_equal(beyond.status, marks)
+        assert np.all(marks) and not np.any(beyond.data)
+        name = "coefficients" if reader == "prefiltered" else "grid.intensity"
+        where = attrgetter(f"table.points.reader.{name}")
+        double = eqx.tree_at(where, optic, replace_fn=lambda leaf: 2 * leaf)
+        twice = read(double, jnp.array([u, v]), None)
+        np.testing.assert_allclose(twice.data, 2 * image.data, rtol=1e-6)
+    star = optic.columns(np.zeros(2), 0.1 * lod, jnp.array([500.0]), grid)
+    np.testing.assert_allclose(star.data * lod**2, 1e-10 / 0.4**2, rtol=1e-9)
 
 
 @pytest.mark.parametrize("defect", ["schema", "hash", "header", "duplicate", "hole"])
@@ -101,7 +132,7 @@ def test_delivery_corruption(tmp_path, defect):
         path.write_text("\n".join(rows) + "\n")
     save_manifest(tmp_path, m)
     with pytest.raises(ValueError):
-        route_interpolation(tmp_path, "auto", None, None)
+        route_interpolation(tmp_path, "auto")
 
 
 def test_full_blend_photon_conversion(tmp_path):
@@ -111,7 +142,7 @@ def test_full_blend_photon_conversion(tmp_path):
     metadata["planes"][0]["photon_conversion"] = 2.0
     metadata["sample_kind"] = "mean"
     save_manifest(tmp_path, metadata)
-    delivery, blend, _ = route_interpolation(tmp_path, "blend", None, None)
+    delivery, blend, _ = route_interpolation(tmp_path, "blend")
     assert delivery.measure == Measure.integral()
     expected = fits.getdata(tmp_path / "nodes.fits")[16 * 33 + 16] * (2.0 * 0.25**2)
     np.testing.assert_allclose(blend.create_psf(0.0, 0.0).data, expected, rtol=2e-7)
@@ -171,160 +202,40 @@ def test_product_selection(tmp_path):
 
 def test_quadrant_native_intake(admitted):
     """Fails if manifest intake applies legacy center, mirrors or float casting."""
-    grid = admitted._offaxis_backend.reader.grid
-    assert admitted.bandpass is None
+    grid = admitted.points.reader.grid
+    assert admitted.band is None
     assert grid.products.measure == Measure.density("grid")
     assert grid.intensity.dtype == jnp.float32
     assert grid.intensity.shape == (1, 18, 18, 4, 4)
     np.testing.assert_array_equal(
         (grid.products.pixels.center_x, grid.products.pixels.center_y), [1.5, 1.5]
     )
-    assert (
-        admitted._offaxis_backend.get_psf_by_offset_idx(0, 0).reconstruction
-        == "band_limited"
-    )
 
 
 def test_reads_units_refusals(admitted):
     """Fails on integral/mean conversion, clipped sinc output or NaN acceptance."""
-    reader = admitted._offaxis_backend.reader
+    points = admitted.points
     # Use the same compiled sinc sum to isolate the per-pixel unit conversion.
-    direct = eqx.filter_jit(reader.read)(jnp.array([0.07, -0.04]), jnp.int32(0))
-    actual = jax.tree.map(
-        lambda value: value[0],
-        admitted._offaxis_backend.create_psfs_with_info([0.07], [-0.04]),
+    direct = eqx.filter_jit(points.reader.read)(jnp.array([0.07, -0.04]), jnp.int32(0))
+    read = points.create_psfs_with_info([0.07, np.nan], [-0.04, 0.0])
+    np.testing.assert_allclose(
+        read.intensity[0], direct.intensity * 0.25**2, atol=1e-18
     )
-    np.testing.assert_allclose(actual.intensity, direct.intensity * 0.25**2, atol=1e-18)
-    assert actual.selected_backend == 1
+    np.testing.assert_array_equal(read.selected_backend, [1, 1])
+    np.testing.assert_array_equal(read.accepted, [True, False])
+    assert int(read.reason_bits[1]) & int(Reason.NONFINITE_QUERY)
     # Replacing leaves here tests the conversion operator only. Public reuse
     # requires fresh admission and evidence for changed samples.
-    signed_backend = eqx.tree_at(
-        lambda b: b.reader.grid.intensity,
-        admitted._offaxis_backend,
-        -admitted._offaxis_backend.reader.grid.intensity,
+    signed = eqx.tree_at(
+        lambda b: b.reader.grid.intensity, points, -points.reader.grid.intensity
     )
     np.testing.assert_allclose(
-        signed_backend.create_psf(0.07, -0.04).data, -direct.intensity, atol=1e-18
+        signed.create_psf(0.07, -0.04).data, -direct.intensity, atol=1e-18
     )
-    refused = jax.tree.map(
-        lambda value: value[0],
-        admitted._offaxis_backend.create_psfs_with_info([np.nan], [0.0]),
-    )
-    assert not refused.accepted
-    assert int(refused.reason_bits) & int(Reason.NONFINITE_QUERY)
-    assert not admitted.source_psfs(None, np.nan, 0.0).valid[0]
-    # A refused source is flagged and its image is exactly zero, not NaN.
-    assert (
-        eqx.filter_jit(admitted.source_psfs)(None, np.nan, 0.0).image.data == 0.0
-    ).all()
-    batch = admitted.source_psfs(
-        None, jnp.array([0.07, np.nan]), jnp.array([-0.04, 0.0])
-    )
-    np.testing.assert_array_equal(batch.valid, [True, False])
-    assert admitted.source_psfs(None, jnp.empty(0), jnp.empty(0)).image.data.shape == (
-        0,
-        4,
-        4,
-    )
-    assert (
-        admitted.source_psfs(None, 0.07, -0.04).image.reconstruction == "band_limited"
-    )
-    assert (
-        admitted.source_psfs(
-            None, jnp.array([0.07]), jnp.array([-0.04])
-        ).image.reconstruction
-        == "band_limited"
-    )
-
-
-def test_stellar_frame_and_eqx(admitted, tmp_path, monkeypatch, precision):
-    """Fails if stellar pitch is overwritten or reader tables hide in closures.
-
-    The Fourier oracle below checks pitch and frame handling, so the stellar map is
-    resampled band-limited here; the shipped default is linear (sampling.py).
-    The angular sky-response read is the reference for the reframed profile,
-    within 96 float64 epsilon units for its DFT and interpolation roundoff.
-    This catches using the native radii.
-    """
-    import yippy._stellar_intens as stellar_intens
-    import yippy.coronagraph as coronagraph
-
-    monkeypatch.setattr(coronagraph, "STELLAR_RECONSTRUCTION", "band_limited")
-    monkeypatch.setattr(stellar_intens, "STELLAR_RECONSTRUCTION", "band_limited")
-    view = admitted
-    host = _YIPData(admitted.package, interpolation="sinc")
-    assert np.ptp(view.stellar_map(None, 0.0).data) > 0
-    # Independent Fourier series integrated over target pixel boxes.
-    # Zero extension doubles each axis (period 8): the table is centered in a
-    # zero field, since nothing is reflected past its edge.
-    stellar = view.stellar_map(None, 0.0)
-    data = np.asarray(stellar.integrated().data)
-    even = np.zeros((8, 8))
-    even[2:6, 2:6] = data
-    spectrum = np.fft.fft2(even)
-    frequencies = np.fft.fftfreq(8)
-    for pitch in (0.3, 0.4):
-        ratio = pitch / 0.4
-        positions = (np.arange(4) - 1.5) * ratio + 3.5
-        phase = 2 * np.pi * positions[:, None] * frequencies
-        basis = np.exp(1j * phase)
-        basis[:, 4] = np.cos(phase[:, 4])
-        basis *= np.sinc(frequencies * ratio)
-        expected = (basis @ spectrum @ basis.T).real / 8**2 * ratio**2
-        sampled = view.stellar_map(
-            500.0,
-            0.0,
-            grid=PixelGrid.regular((4, 4), pitch, "lod", frame=view.stellar_grid.frame),
-        )
-        assert sampled.reconstruction == "band_limited"
-        np.testing.assert_allclose(
-            sampled.data, expected, rtol=96 * eps(precision), atol=0
-        )
-        wrong = expected * (0.4 / 0.25) ** 2
-        assert not np.allclose(expected, wrong, atol=0.0, rtol=1e-3)
-    assert view.stellar_grid.step == 0.4
-    assert view.stellar_grid.frame.reference_wavelength_nm == 400.0
-    assert view.stellar_grid.frame.diameter_m == 6.0
-    assert view.grid.frame.reference_wavelength_nm == pytest.approx(500.0)
-    assert view.grid.step == 0.25
-    assert view.header.pixscale.value == 0.4
-    separations = np.array([0.2, 0.3])
-    record = view.curves()
-    assert record.uniform_sky.frame == record.frame != view.uniform_sky_profile.frame
-    np.testing.assert_allclose(
-        record.uniform_sky.evaluate(separations),
-        view.uniform_sky_response(separations),
-        rtol=96 * eps(precision),
-    )
-    np.testing.assert_allclose(stellar_intensity_curves(view).separation_lod[1], 0.1)
-    np.testing.assert_allclose(
-        view.stellar_map(None, 0.0).data,
-        host.stellar_intens(0.0 * lod).data,
-        rtol=96 * eps(precision),
-    )
-    sky_grid = PixelGrid.regular((4, 4), 0.4, "lod", frame=view.sky_trans.grid.frame)
-    np.testing.assert_allclose(
-        view.uniform_sky_map(500.0, grid=sky_grid).data,
-        resample(host.sky_trans, sky_grid).data,
-        atol=float(roundoff(1.0, n_ops=96, dtype=precision)),
-    )
-    assert any(
-        leaf is view._offaxis_backend.reader.grid.intensity
-        for leaf in jax.tree.leaves(view)
-    )
-
-    @eqx.filter_jit
-    @eqx.debug.assert_max_traces(max_traces=1)
-    def read(module):
-        return module.source_psfs(None, 0.07, -0.04).image.data
-
-    expected = read(view)
-    changed = eqx.tree_at(
-        lambda m: m._offaxis_backend.reader.grid.intensity,
-        view,
-        view._offaxis_backend.reader.grid.intensity * 2,
-    )
-    np.testing.assert_allclose(read(changed), expected * 2, atol=1e-18)
+    # A refused source has no place and its image is exactly zero, not NaN.
+    image, placed, _ = eqx.filter_jit(admitted.read_point)(jnp.nan, 0.0)
+    assert not placed and np.all(image.data == 0.0)
+    assert points.create_psfs_with_info([], []).intensity.shape == (0, 4, 4)
 
 
 @pytest.mark.parametrize("defect", ["missing", "failed", "declaration", "center"])
@@ -350,21 +261,21 @@ def test_quadrant_precedence(tmp_path, defect):
     }
     if defect == "center":
         with pytest.raises(ValueError, match=r"Conflicting|midpoint") as caught:
-            route_interpolation(tmp_path, "auto", None, None)
+            route_interpolation(tmp_path, "auto")
         assert not isinstance(caught.value, sc.AdmissionRefused)
     else:
         with pytest.raises(sc.AdmissionRefused) as caught:
-            route_interpolation(tmp_path, "auto", None, None)
+            route_interpolation(tmp_path, "auto")
         assert caught.value.reason_bits & int(expected[defect])
         assert not caught.value.reason_bits & int(Reason.FALLBACK_USED)
     with pytest.raises(ValueError, match="midpoint-aware"):
-        route_interpolation(tmp_path, "blend", None, None)
+        route_interpolation(tmp_path, "blend")
 
 
-def test_independent_checks(admitted, tmp_path):
+def test_independent_checks(tmp_path):
     """Fails if independent images join training or empirical units are lost."""
     write_delivery(tmp_path)
-    _, backend, info = route_interpolation(tmp_path, "sinc", None, None)
+    _, backend, info = route_interpolation(tmp_path, "sinc")
     assert backend.reader.grid.intensity.shape[1:3] == (18, 18)
     assert len(info.receipt.empirical_absolute) == 1
     result = backend.create_psf_with_info(0.07, -0.04)
@@ -381,286 +292,37 @@ def test_independent_checks(admitted, tmp_path):
 def test_auto_fallback(tmp_path):
     """Fails if auto ignores its allowlist or mixes branches."""
     m = write_delivery(tmp_path, full=True)
-    _, backend, info = route_interpolation(tmp_path, "auto", None, None)
+    _, backend, info = route_interpolation(tmp_path, "auto")
     assert info.effective == "sinc"
     result = backend.create_psfs_with_info(jnp.array([0.07, 0.2, np.nan]), jnp.zeros(3))
     np.testing.assert_array_equal(result.selected_backend, [1, 0, 1])
     np.testing.assert_array_equal(result.accepted, [True, True, False])
     assert int(result.reason_bits[1]) & int(Reason.OUTSIDE_DOMAIN)
     small_memory = SincOptions(memory=sc.MemoryBudget(1, 1, 1, 1))
-    _, _, memory_info = route_interpolation(tmp_path, "auto", small_memory, None)
+    _, _, memory_info = route_interpolation(tmp_path, "auto", small_memory)
     assert memory_info.reasons == ("MEMORY_LIMIT",)
     with pytest.raises(sc.MemoryLimit):
-        route_interpolation(tmp_path, "sinc", small_memory, None)
+        route_interpolation(tmp_path, "sinc", small_memory)
     m["support_extent_D"] = [2.0, 2.0]
     save_manifest(tmp_path, m)
-    _, fallback, info = route_interpolation(tmp_path, "auto", None, None)
+    _, fallback, info = route_interpolation(tmp_path, "auto")
     assert info.effective == "blend"
     assert "NYQUIST_FAIL" in info.reasons
     assert fallback.create_psf_with_info(0.0, 0.0).status == Status.FALLBACK
     with pytest.raises(sc.AdmissionRefused):
-        route_interpolation(tmp_path, "sinc", None, None)
+        route_interpolation(tmp_path, "sinc")
 
 
 def test_auto_and_explicit_sinc_admit_in_float64(tmp_path, precision):
     """Both construction routes must select the sinc reader and accept the origin."""
     write_delivery(tmp_path, full=True)
     for requested in ("auto", "sinc"):
-        _, backend, info = route_interpolation(tmp_path, requested, None, None)
+        _, backend, info = route_interpolation(tmp_path, requested)
         assert info.effective == "sinc"
         assert not info.reasons
         result = backend.create_psf_with_info(0.0, 0.0)
         assert result.accepted
         assert result.intensity.dtype == precision
-
-
-def test_table_consumer(admitted, precision):
-    """Fails if the table consumer rescales densities or resamples off its frame.
-
-    The stellar truth is the SciPy footprint integral of the stored samples,
-    with the pixel geometry typed from the grids (``footprint_truth``),
-    compared to rounding on every pixel. The four-sample table has no pixel
-    two cells inside its edge, so every pixel lies where the spline depends
-    on its end condition; the truth implements the documented restriction of
-    the spline to the table footprint, and the comparison guards scale and
-    frame, not the edge physics. The exported scalar allows 32 epsilon
-    units for knot lookup and the unit conversion. The sky read returns the
-    original samples exactly at the native 0.4 pitch.
-    """
-    host = _YIPData(admitted.package, interpolation="sinc")
-    # The record stores density per (lambda/D)^2: no pitch factor.
-    density = host.performance.evaluate("leakage_density_lod2", 0.0, 0.0)
-    np.testing.assert_allclose(
-        admitted.curves().evaluate("leakage_density_lod2", 0.0, 0.0) / 30.0,
-        density / 30.0,
-        rtol=32 * eps(precision),
-    )
-    x, y = jnp.array([0.07]), jnp.array([-0.04])
-    native_sky = admitted.sky_trans
-    for pitch in (0.25, 0.4):
-        stellar = admitted.stellar_map(None, 0.0)
-        grid = PixelGrid.focal(4, pitch, stellar.grid.frame)
-        assert_stellar_read(
-            admitted.stellar_map(500.0, 0.0, grid=grid).data,
-            stellar.integrated().data,
-            stellar.grid,
-            grid,
-        )
-        grid = PixelGrid.focal(4, pitch, native_sky.grid.frame)
-        expected_sky = native_sky if pitch == 0.4 else resample(native_sky, grid)
-        np.testing.assert_array_equal(
-            admitted.uniform_sky_map(500.0, grid=grid).data,
-            expected_sky.data,
-        )
-        grid = PixelGrid.focal(4, pitch, admitted.grid.frame)
-        expected = resample(
-            admitted._offaxis_backend.create_psfs(x, y).integrated(), grid
-        ).data
-        result = admitted.source_psfs(500.0, x, y, grid=grid).image.data
-        np.testing.assert_allclose(result, expected, atol=1e-18)
-        np.testing.assert_array_equal(
-            admitted.source_psfs(600.0, x, y, grid=grid).image.data, result
-        )
-
-
-@pytest.mark.medium(reason="builds and reloads cache variants and JITs a scene render")
-def test_cache_identity_and_selections(admitted, monkeypatch):
-    """Fails if route provenance collides or cube cache loses refusal selections."""
-    host = _YIPData(admitted.package, interpolation="sinc")
-    original = host.interpolation_info
-    base_cube = host._datacube_cache_path
-    base_perf = host._perf_filename()
-    with monkeypatch.context() as patch:
-        patch.setattr(sc, "__version__", "changed")
-        assert host._datacube_cache_path != base_cube
-        assert host._perf_filename() != base_perf
-    for key in (
-        "manifest_sha256",
-        "product_id",
-        "requested",
-        "effective",
-        "yippy_version",
-        "kernel_profile",
-        "receipt_id",
-    ):
-        changed = copy.copy(host)
-        changed.interpolation_info = replace(original, **{key: "changed"})
-        assert changed._datacube_cache_path != base_cube
-        assert changed._perf_filename() != base_perf
-        assert not changed._datacube_cache_path.exists()
-        assert not (changed._perf_dir / changed._perf_filename()).exists()
-        assert cache_identity_digest(
-            changed._auto_perf_identity()
-        ) != cache_identity_digest(host._auto_perf_identity())
-        changed._load_or_compute_performance()
-        assert (changed._perf_dir / changed._perf_filename()).exists()
-        changed._create_delivery_datacube(4)
-        first = np.asarray(changed.psf_datacube)
-
-        def no_reads(*args, **kwargs):
-            raise AssertionError("cube reload performed source reads")
-
-        with monkeypatch.context() as patch:
-            patch.setattr(changed, "create_psfs_with_info", no_reads)
-            changed._create_delivery_datacube(4)
-        np.testing.assert_array_equal(changed.psf_datacube, first)
-        perf_path = changed._perf_dir / changed._perf_filename()
-        stamp = perf_path.stat().st_mtime_ns
-        changed._load_or_compute_performance()
-        assert perf_path.stat().st_mtime_ns == stamp
-    host._create_delivery_datacube(4)
-    before = np.asarray(host.psf_datacube)
-    selected = host.psf_datacube_info["selected_backend"].copy()
-    host._create_delivery_datacube(4)
-    np.testing.assert_array_equal(host.psf_datacube, before)
-    np.testing.assert_array_equal(host.psf_datacube_info["selected_backend"], selected)
-    np.testing.assert_array_equal(
-        host.psf_datacube_info["accepted"], [[True, False], [True, False]]
-    )
-    for row, y in enumerate((0.125, 0.375)):
-        np.testing.assert_allclose(
-            before[row, 0],
-            host.offax.create_psf(0.125, y).integrated().data,
-            rtol=1e-14,
-        )
-        assert np.isfinite(before[row, 0]).all()
-        assert np.isnan(before[row, 1]).all()
-    base_cube.with_suffix(".status.npz").unlink()
-    host._create_delivery_datacube(4)
-    assert base_cube.with_suffix(".status.npz").exists()
-
-    scene_model = admitted.with_scene_operator()
-    # The per-source route reports its cube and refuses a budget below it.
-    cube = scene_model.operators[0].psfs
-    assert admitted.scene_operator_bytes()["resident"] == cube.nbytes
-    with pytest.raises(MemoryLimit, match="max_bytes"):
-        admitted.with_scene_operator(max_bytes=1)
-    image = Image(
-        jnp.zeros(admitted.grid.shape), admitted.grid, (), Measure.integral(), "flux"
-    )
-    supported = replace(image, data=image.data.at[2, 2].set(1.0))
-    good = scene_model.render_scene(supported, None, grid=admitted.grid)
-    assert good.valid and jnp.isfinite(good.image.data).all()
-    expected = admitted.source_psfs(None, 0.125, 0.125, grid=admitted.grid)
-    np.testing.assert_allclose(good.image.data, expected.image.data[0], rtol=1e-12)
-    # Negative y lies outside the asymmetric domain even where positive y is supported.
-    unsupported = replace(supported, data=supported.data.at[0, 2].set(1.0))
-    bad = eqx.filter_jit(scene_model.render_scene)(
-        unsupported, None, grid=admitted.grid
-    )
-    # The refused source is flagged and adds nothing: the image is the good one.
-    assert not bad.valid
-    np.testing.assert_allclose(bad.image.data, good.image.data, rtol=0, atol=1e-15)
-
-
-@pytest.mark.medium(
-    reason="admits one coefficient table and compiles its raster render"
-)
-def test_prefiltered_scene_uses_coefficient_renderer(tmp_path):
-    """One lit pixel reproduces a source read, including photon conversion.
-
-    Allow 128 epsilon units at peak scale for the two separable contractions
-    and the differently ordered scene and source reads.
-    """
-    metadata = write_delivery(tmp_path)
-    metadata["support_extent_D"] = [0.8, 0.8]
-    metadata["served"]["bounds_lod"] = [[-0.2, 0.2], [-0.2, 0.5]]
-    metadata["sample_kind"] = "mean"
-    metadata["checks"] = []
-    save_manifest(tmp_path, metadata)
-    prepared = open_yip(tmp_path).prepare(interpolation="sinc")
-    # Every route is admitted by estimate, the prefiltered one included.
-    with pytest.raises(MemoryLimit, match="max_bytes"):
-        prepared.with_scene_operator(max_bytes=1)
-    model = prepared.with_scene_operator()
-    assert isinstance(model.operators[0], sc.SceneRenderer)
-    assert isinstance(model.operators[0], AbstractSceneOperator)
-    flux = jnp.zeros(model.grid.shape).at[2, 1].set(2.0)
-    scene = Image(flux, model.grid, (), Measure.integral(), "flux")
-    result = eqx.filter_jit(model.render_scene)(scene, None, grid=model.grid)
-    point = model.source_psfs(None, -0.125, 0.125)
-    assert result.valid and point.valid[0]
-    expected = 2.0 * point.image.data[0]
-    np.testing.assert_allclose(
-        result.image.data,
-        expected,
-        rtol=0,
-        atol=float(roundoff(expected.max(), n_ops=128)),
-    )
-    x, y = model.grid.coordinates()
-    raster = model.operators[0].render_raster(flux, x[0], y[:, 0])
-    direct = raster.intensity * model._offaxis_backend.conversion
-    data, covered = model.operators[0].render(flux, model.grid)
-    assert covered[2, 1] and bool(raster.accepted)
-    np.testing.assert_array_equal(data, direct)
-    assert not covered[0, 0] and bool(jnp.all(jnp.isfinite(data)))
-    lit = replace(scene, data=flux.at[0, 0].set(1.0))
-    assert not model.render_scene(lit, None, grid=model.grid).valid
-
-
-@pytest.mark.slow
-def test_public_delivery(tmp_path):
-    """Fails if independent images disagree by over 1e-5 of their local peaks."""
-    configured = os.environ.get("YIPPY_SINC_DELIVERY")
-    if not configured or not (Path(configured) / "sinc-delivery.json").exists():
-        pytest.skip("Set YIPPY_SINC_DELIVERY to an independent intensity delivery")
-    root = tmp_path / "delivery"
-    shutil.copytree(configured, root, ignore=shutil.ignore_patterns("yippy_cache"))
-    coro = open_yip(root).prepare(interpolation="sinc")
-    host = _YIPData(open_yip(root), interpolation="sinc")
-    np.testing.assert_allclose(
-        coro.source_psfs(None, 4.0, 5.5).image.data[0],
-        host.offax.create_psf(4.0, 5.5).data,
-        rtol=1e-14,
-    )
-    np.testing.assert_allclose(
-        coro.stellar_map(None, 0.0).data,
-        host.stellar_intens(0.0 * lod).data,
-        rtol=1e-14,
-    )
-    assert coro.stellar_grid.frame != coro.grid.frame
-    np.testing.assert_allclose(
-        coro.uniform_sky_map(500.0, grid=coro.sky_trans.grid).data,
-        resample(host.sky_trans, coro.sky_trans.grid).data,
-        atol=1e-14,
-    )
-    np.testing.assert_allclose(
-        coro.stellar_map(500.0, 0.0, grid=coro.stellar_grid).data,
-        resample(host.stellar_intens(0.0 * lod).integrated(), coro.stellar_grid).data,
-        atol=1e-14,
-    )
-    x, y = jnp.array([4.0]), jnp.array([5.5])
-    np.testing.assert_allclose(
-        coro.source_psfs(500.0, x, y, grid=coro.grid).image.data,
-        resample(host.offax.create_psfs(x, y).integrated(), coro.grid).data,
-        rtol=1e-14,
-    )
-    metadata = json.loads((root / "sinc-delivery.json").read_text())
-    coords = np.genfromtxt(root / "starter_checks.csv", names=True, delimiter=",")
-    points = np.column_stack((coords["x_lod"], coords["y_lod"]))
-    path = root / "checks" / "mono-000-float64.fits"
-    if not path.exists():
-        path = root / "checks" / "mono-000.fits"
-    truth = fits.getdata(path)
-    assert len(points) == 16
-    pitch = np.array(metadata["pixel_scale_lod_xy"])
-    center = np.array(metadata["detector_center_xy"])
-    yy, xx = np.indices(truth.shape[-2:])
-    for q, image in zip(points, truth, strict=True):
-        region = ((xx - center[0]) * pitch[0] - q[0]) ** 2 + (
-            (yy - center[1]) * pitch[1] - q[1]
-        ) ** 2 <= 1.0
-        peak = image[region].max()
-        assert peak > 0
-        assert (
-            np.max(
-                np.abs(
-                    np.asarray(coro.source_psfs(None, *q).image.integrated().data[0])
-                    - image
-                )
-            )
-            <= 1e-5 * peak
-        )
 
 
 @pytest.mark.parametrize(
@@ -700,7 +362,7 @@ def test_header_invalid_angular_units(tmp_path, unit):
     m["planes"][0]["psf_sha256"] = file_sha256(tmp_path / "nodes.fits")
     save_manifest(tmp_path, m)
     with pytest.raises(ValueError, match=r"PIXSCALE|unit"):
-        route_interpolation(tmp_path, "auto", None, None)
+        route_interpolation(tmp_path, "auto")
 
 
 @pytest.mark.parametrize(
@@ -763,7 +425,7 @@ def test_validation_precedes_fallback(tmp_path, gate, defect):
         SincOptions(memory=sc.MemoryBudget(1, 1, 1, 1)) if gate == "memory" else None
     )
     with pytest.raises(ValueError):
-        route_interpolation(tmp_path, "auto", options, None)
+        route_interpolation(tmp_path, "auto", options)
 
 
 @pytest.mark.parametrize(
@@ -784,11 +446,11 @@ def test_missing_admission_metadata(tmp_path, field):
     m = write_delivery(tmp_path, full=True)
     del (m["planes"][0] if field == "sampling_min_wavelength_m" else m)[field]
     save_manifest(tmp_path, m)
-    _, backend, info = route_interpolation(tmp_path, "auto", None, None)
+    _, backend, info = route_interpolation(tmp_path, "auto")
     assert info.reasons == ("METADATA_MISSING",)
     assert backend.create_psf_with_info(0.0, 0.0).accepted
     with pytest.raises(sc.AdmissionRefused) as caught:
-        route_interpolation(tmp_path, "sinc", None, None)
+        route_interpolation(tmp_path, "sinc")
     assert caught.value.reason_bits == int(Reason.METADATA_MISSING)
 
 
@@ -798,69 +460,10 @@ def test_campaign_claim_refuses(tmp_path):
     m["spectral_sampling"]["campaign_sampling_min_m"] = 450e-9
     save_manifest(tmp_path, m)
     with pytest.raises(ValueError, match=r"campaign.*revised manifest"):
-        route_interpolation(tmp_path, "auto", None, None)
+        route_interpolation(tmp_path, "auto")
     m["spectral_sampling"]["campaign_sampling_min_m"] = None
     save_manifest(tmp_path, m)
-    assert route_interpolation(tmp_path, "auto", None, None)[2].effective == "sinc"
-
-
-@pytest.mark.parametrize(
-    "gate",
-    ["sampling", "metadata"],
-)
-def test_fallback_options_cache(tmp_path, monkeypatch, gate):
-    """Distinct fallback domains/options generate and reload separate artifacts."""
-    m = write_delivery(tmp_path, full=True)
-    if gate == "sampling":
-        m["support_extent_D"] = [2.0, 2.0]
-    else:
-        del m["coordinate_model"]
-    save_manifest(tmp_path, m)
-    domains = [
-        sc.Domain("box", "closed", jnp.array([[-r, -r], [r, r]]), jnp.zeros(2))
-        for r in (0.09, 0.08)
-    ]
-    requests = [SincOptions(domain=d) for d in domains]
-    requests.extend(
-        [
-            SincOptions(domain=domains[0], product_id="mono"),
-            SincOptions(
-                domain=domains[0],
-                memory=sc.MemoryBudget(10000000, 10000000, 10000000, 10000000),
-            ),
-        ]
-    )
-    objects = [
-        _YIPData(open_yip(tmp_path), interpolation="auto", sinc_options=o)
-        for o in requests
-    ]
-    assert all(c.interpolation_info.effective == "blend" for c in objects)
-    assert len({c._datacube_cache_path for c in objects}) == len(objects)
-    assert len({c._perf_filename() for c in objects}) == len(objects)
-    for i, coro in enumerate(objects):
-        entry = reload = coro._create_delivery_datacube
-        assert not coro._datacube_cache_path.exists()
-        entry(4)
-        before = np.asarray(coro.psf_datacube)
-        assert np.isfinite(before).all()
-        assert (coro._perf_dir / coro._perf_filename()).exists()
-
-        def no_reads(*args, **kwargs):
-            raise AssertionError("cache reload performed source reads")
-
-        with monkeypatch.context() as patch:
-            patch.setattr(coro, "create_psfs_with_info", no_reads)
-            reload(4)
-        np.testing.assert_array_equal(coro.psf_datacube, before)
-        # Reconstructing the same request also reuses its performance entry.
-        perf_path = coro._perf_dir / coro._perf_filename()
-        stamp = perf_path.stat().st_mtime_ns
-        again = _YIPData(
-            open_yip(tmp_path), interpolation="auto", sinc_options=requests[i]
-        )
-        assert again._perf_filename() == coro._perf_filename()
-        assert again._datacube_cache_path == coro._datacube_cache_path
-        assert perf_path.stat().st_mtime_ns == stamp
+    assert route_interpolation(tmp_path, "auto")[2].effective == "sinc"
 
 
 @pytest.mark.parametrize(
@@ -869,7 +472,7 @@ def test_fallback_options_cache(tmp_path, monkeypatch, gate):
 def test_intake_finite_error_units(tmp_path, measure, factor):
     """Real intake scales nonzero finite empirical residuals with pixel values."""
     m = write_delivery(tmp_path)
-    _, reference, _ = route_interpolation(tmp_path, "sinc", None, None)
+    _, reference, _ = route_interpolation(tmp_path, "sinc")
     raw = reference.create_psf_with_info(0.07, -0.04)
     assert np.isfinite(raw.empirical_max_abs) and raw.empirical_max_abs > 0
     m["sample_kind"] = measure
@@ -877,7 +480,7 @@ def test_intake_finite_error_units(tmp_path, measure, factor):
     m["normalization"]["denominator_definition"] = "Full incident reference intensity"
     m["planes"][0]["photon_conversion"] = 2.0
     save_manifest(tmp_path, m)
-    _, backend, info = route_interpolation(tmp_path, "sinc", None, None)
+    _, backend, info = route_interpolation(tmp_path, "sinc")
     converted = backend.create_psf_with_info(0.07, -0.04)
     image = backend.create_psf(0.07, -0.04)
     expected_measure = (
@@ -897,66 +500,6 @@ def test_intake_finite_error_units(tmp_path, measure, factor):
     assert all(info.receipt.axis_exact)
 
 
-def test_spatial_cross_frame_aperture():
-    """The stellar aperture maps pitch and wavelength before integrating density."""
-    from optixstuff.performance import circular_aperture
-    from scipy.special import j1
-
-    n, radius, level = 12, 2.0, 1e-10
-    _, xx = np.indices((n, n))
-    center = (n - 1) / 2
-    star = level * (1 + 0.4 * np.cos(2 * np.pi * (xx - center) / n))
-    ratio = (0.25 * 500) / (0.4 * 400)
-    k = 2 * np.pi * ratio / n
-    expected = (
-        np.pi
-        * radius**2
-        * level
-        * ratio**2
-        * (1 + 0.4 * 2 * j1(k * radius) / (k * radius))
-    )
-
-    def integrate(scale):
-        return circular_aperture(
-            jnp.ones((16, 16)),
-            radius,
-            0.25,
-            oversample=40,
-            half_width_pix=4,
-            fixed_center=(7.5, 7.5),
-            star_psf=jnp.array(star),
-            star_frame=(center, center, 7.5, 7.5, scale),
-        )[2]
-
-    assert abs(float(integrate(ratio)) / expected - 1) < 5e-6
-    assert abs(float(integrate(0.25 / 0.4)) / expected - 1) > 0.1
-
-
-def test_domain_cache_generation(admitted):
-    """A reader's domain identifies generated cubes and reloaded performance.
-
-    The domain holds the reader's own safe position and none of the cube's.
-    """
-    host = _YIPData(admitted.package, interpolation="sinc")
-    changed = copy.copy(host)
-    x, y = host.offax.reader._safe_position
-    changed.offax = eqx.tree_at(
-        lambda b: b.reader.domain,
-        host.offax,
-        sc.Domain("box", "closed", [[x, y], [x + 1e-9, y + 1e-9]], [0, 0]),
-    )
-    assert changed._datacube_cache_path != host._datacube_cache_path
-    assert changed._perf_filename() != host._perf_filename()
-    changed._load_or_compute_performance()
-    changed._create_delivery_datacube(4)
-    before = np.asarray(changed.psf_datacube)
-    changed._create_delivery_datacube(4)
-    np.testing.assert_array_equal(changed.psf_datacube, before)
-    assert not changed.psf_datacube_info["accepted"].any()
-    assert changed._datacube_cache_path.exists()
-    assert (changed._perf_dir / changed._perf_filename()).exists()
-
-
 def test_original_offset_precision(tmp_path):
     """The core receipt retains the delivered float32 offset precision."""
     m = write_delivery(tmp_path)
@@ -965,7 +508,7 @@ def test_original_offset_precision(tmp_path):
     fits.writeto(path, values, overwrite=True)
     m["planes"][0]["offsets_sha256"] = file_sha256(path)
     save_manifest(tmp_path, m)
-    _, backend, info = route_interpolation(tmp_path, "sinc", None, None)
+    _, backend, info = route_interpolation(tmp_path, "sinc")
     assert info.receipt.offset_dtype == "float32"
     assert info.receipt.offset_tolerance_xy[0] > 1e-6
     assert backend.create_psf_with_info(0.07, -0.04).accepted
@@ -1062,9 +605,7 @@ def test_admission_declaration_errors(tmp_path, gate, defect):
         SincOptions(memory=sc.MemoryBudget(1, 1, 1, 1)) if gate == "memory" else None
     )
     with pytest.raises(ValueError):
-        route_interpolation(
-            tmp_path, "blend" if gate == "blend" else "auto", options, None
-        )
+        route_interpolation(tmp_path, "blend" if gate == "blend" else "auto", options)
 
 
 @pytest.mark.medium
@@ -1093,7 +634,7 @@ def test_peak_reference_controls(tmp_path, peak):
             else None
         )
         _, backend, info = route_interpolation(
-            tmp_path, "blend" if gate == "blend" else "auto", options, None
+            tmp_path, "blend" if gate == "blend" else "auto", options
         )
         assert info.effective == ("sinc" if gate == "normal" else "blend")
         result = backend.create_psf_with_info(0.0, 0.0)
@@ -1108,9 +649,7 @@ def test_override_domain_excludes_unreadable_checks(tmp_path):
     # No absolute binary32 x coordinate lies strictly between these edges.
     x = np.array([0.0300000001, 0.0300000002])
     narrow = sc.Domain("box", "closed", [[x[0], -0.05], [x[1], 0.05]], [0, 0])
-    _, backend, info = route_interpolation(
-        tmp_path, "sinc", SincOptions(domain=narrow), None
-    )
+    _, backend, info = route_interpolation(tmp_path, "sinc", SincOptions(domain=narrow))
     provenance = dict(info.receipt.provenance)
     excluded = json.loads(provenance["excluded_checks"])
     assert excluded and set(excluded) <= set(check_ids)
@@ -1123,26 +662,7 @@ def test_override_domain_excludes_unreadable_checks(tmp_path):
     )
 
 
-@pytest.mark.parametrize("kind", ["integral", "mean"])
-def test_measured_detector_cells_survive_explicit_native_grid(tmp_path, kind):
-    """Fails if a native read applies the declared detector response twice."""
-    m = write_delivery(tmp_path, full=True)
-    m["sample_kind"] = kind
-    save_manifest(tmp_path, m)
-    model = open_yip(tmp_path).prepare(interpolation="blend")
-    source = model.source_psfs(None, 0.0, 0.0, grid=model.grid).image
-    native = model.source_psfs(None, 0.0, 0.0).image
-    assert np.ptp(native.data) > 0
-    assert native.measure == source.measure == Measure.integral()
-    assert native.reconstruction == "nearest"
-    np.testing.assert_array_equal(native.data, source.data)
-    stored = model.package.offaxis_psfs[16 * 33 + 16]
-    expected = stored if kind == "integral" else stored * 0.25**2
-    np.testing.assert_allclose(source.data[0], expected, rtol=2e-7)
-
-
-@pytest.mark.parametrize("compiled", [False, True], ids=["eager", "jit"])
-def test_delivery_blend_angular_wrap_with_float32_offsets(tmp_path, compiled):
+def test_delivery_blend_angular_wrap_with_float32_offsets(tmp_path):
     """At the negative x-axis, a float64 read uses the full angular period.
 
     The reference uses the stored binary32 samples and offsets widened before
@@ -1156,50 +676,12 @@ def test_delivery_blend_angular_wrap_with_float32_offsets(tmp_path, compiled):
     offsets = tmp_path / "offsets.fits"
     with fits.open(offsets, mode="update") as hdus:
         hdus[0].data = hdus[0].data.astype(np.float32)
-    manifest["planes"][0]["offsets_sha256"] = sha256(offsets.read_bytes()).hexdigest()
+    manifest["planes"][0]["offsets_sha256"] = file_sha256(offsets)
     manifest["checks"] = []
     save_manifest(tmp_path, manifest)
-    model = open_yip(tmp_path).prepare(interpolation="blend")
-    # Offsets are working-precision coordinates: the binary32 values widened
-    # exactly at construction.
-    stored = model._offaxis_backend.blend_offsets
-    assert stored.dtype == np.float64
-    np.testing.assert_array_equal(stored, np.asarray(stored, np.float32))
-    query = np.array([[-0.443123456789, -1.678123456789e-9]])
-
-    def read(query):
-        return model.source_psfs(None, *query.T)
-
-    result = (jax.jit(read) if compiled else read)(query)
-    np.testing.assert_array_equal(result.valid, [True])
-    assert result.image.data.dtype == np.float64
-    pixel = 0.020147278108169266
-    dtype = result.image.data.dtype
-    atol = roundoff(pixel, n_ops=128, dtype=dtype)  # tol: floating-point, FFT blend
-    np.testing.assert_allclose(
-        result.image.data[0, 1, 0],
-        pixel,
-        rtol=0,
-        atol=float(atol),
-    )
-
-
-def test_sky_profile_converts_the_separation_between_frames(tmp_path):
-    """The reference separation converts to sky lambda/D before the cubic read.
-
-    The product is at 500 nm and the sky at 400 nm, with the same pupil
-    diameter, so its native separation is 5/4 larger. Allow 16 peak-scaled
-    epsilons for the ratio, coordinate and cubic.
-    """
-    write_delivery(tmp_path, full=True)
-    model = open_yip(tmp_path).prepare(interpolation="blend")
-    profile = model.uniform_sky_profile
-    assert model.frame != profile.frame
-    query = jnp.array([0.0625, 0.09375])
-    expected = profile.evaluate(query * 1.25)
-    np.testing.assert_allclose(
-        model.uniform_sky_response(query),
-        expected,
-        rtol=0,
-        atol=float(roundoff(jnp.max(jnp.abs(expected)), n_ops=16)),
-    )
+    _, backend, _ = route_interpolation(tmp_path, "blend")
+    read = backend.create_psf_with_info(-0.443123456789, -1.678123456789e-9)
+    assert read.accepted and read.intensity.dtype == np.float64
+    pixel = 0.020147278108169266 * 0.25**2
+    atol = float(ulps(128, pixel))
+    np.testing.assert_allclose(read.intensity[1, 0], pixel, rtol=0, atol=atol)

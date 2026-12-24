@@ -13,7 +13,7 @@ parser reads and which it only carries along.
 Use `open_yip(path).prepare(interpolation="sinc")` to require an admitted
 table. With `"auto"`, yippy can fall back to the blend for a full rectangle.
 A quadrant delivery has no blend fallback. A damaged file or a conflicting
-header raises an error in either mode. Check `coro.interpolation_info` for
+header raises an error in either mode. Check `interpolation_info` of the table for
 the selected backend and the reason for a fallback.
 
 For multiple planes, select one with `open_yip(path, product_id=...)`.
@@ -46,7 +46,7 @@ from yippy.delivery.routing import route_interpolation
 jax.config.update("jax_enable_x64", True)
 
 path = "path/to/delivery"  # an unpacked sinc delivery directory
-_, backend, info = route_interpolation(path, "sinc", None, None)
+_, backend, info = route_interpolation(path, "sinc")
 psf = backend.create_psf(3.9425, 5.415)
 ```
 
@@ -54,8 +54,9 @@ The starter is not distributed with yippy, so the example takes the path of an
 unpacked delivery directory. The starter
 holds no stellar or sky products, so `open_yip(path).prepare(interpolation="sinc")` does not
 load it yet and the read goes through the router as shown. A full delivery that
-includes the stellar products can be opened and prepared through `open_yip`. The quickest check
-of the files is `yippy-sinc validate` on the unpacked directory.
+includes the stellar products, with `point` samples, can be opened and prepared through
+`open_yip`: an optic does not take pixel integrals. The quickest check of the files is
+`yippy-sinc validate` on the unpacked directory.
 
 ## Choosing positions
 
@@ -138,7 +139,7 @@ the manifest, but nothing reads their value.
 | `storage_dtype` | string | yes | `float32` or `float64`. Must equal the dtype of the PSF cube. |
 | `accumulation_dtype` | string | no | Carried. |
 | `spectral_sampling` | object | yes | `node_count` (equals the number of planes), `shortest_contributing_m` (equals the smallest plane value), `campaign_sampling_min_m` (number or null, the key must be present), optional `kind`, `band_edges_m`, `band_ready`. |
-| `legacy_package_path` | string | for `Coronagraph` | Directory with the stellar and sky products. |
+| `legacy_package_path` | string | for `prepare()` | Directory with the stellar and sky products. |
 | `training_coordinates_path` | string | yes | The training CSV. |
 | `planes` | list | yes | Wavelength planes, see Planes. |
 | `mirror_checks` | list | quadrant: yes | Independent negative-position records. |
@@ -422,9 +423,9 @@ tools write and read:
 `legacy-yip/` is optional. When present it holds a separately identified comparison
 copy of the planet products in the older YIP conventions, with wavelength headers in
 microns, and a short `README.txt` that says so. Its images and offsets equal the
-delivered arrays. It is never used for sinc reads. `Coronagraph` reads stellar and sky
+delivered arrays. It is never used for sinc reads. `prepare()` reads stellar and sky
 products from the directory named by `legacy_package_path`, so a complete YIP
-package must live there when the object is constructed.
+package must live there.
 
 ## Annotated example
 

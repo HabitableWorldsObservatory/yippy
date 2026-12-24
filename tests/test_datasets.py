@@ -268,8 +268,8 @@ def test_fetch_yip_cache_path_builds_separate_pooch(monkeypatch, tmp_path):
     datasets.yip_info("eac1_aavc_2d").release.endswith("PLACEHOLDER"),
     reason="Release tag not yet set; data-vN release pending.",
 )
-def test_fetch_smallest_yip_loads_as_coronagraph(tmp_path):
-    """End-to-end: pull the smallest available YIP and load yippy.Coronagraph."""
+def test_the_smallest_package_can_be_fetched_and_prepared(tmp_path):
+    """Fails if the smallest published package does not arrive whole or is refused."""
     from pathlib import Path
 
     yip_path = Path(datasets.fetch_yip("eac1_aavc_2d"))
@@ -282,8 +282,7 @@ def test_fetch_smallest_yip_loads_as_coronagraph(tmp_path):
     ):
         assert (yip_path / required).is_file(), f"missing {required}"
 
-    coro = open_yip(yip_path).prepare()
-    assert coro is not None
+    assert open_yip(yip_path).prepare().points is not None
 
 
 def _unpacked(root, name, clutter=()):

@@ -1,9 +1,8 @@
 """Construction-time selection of the optional sampled-intensity backend."""
 
 import json
-from dataclasses import asdict
+from dataclasses import replace
 
-import sinchole
 from sinchole.evidence import (
     Admission,
     AdmissionRefused,
@@ -28,15 +27,13 @@ from .format import (
 )
 
 
-def route_interpolation(path, requested, options, downsample_shape, *, package=None):
-    """Select and validate the off-axis route before legacy data loading.
+def route_interpolation(path, requested, options=None, *, package=None):
+    """Select and validate the off-axis route before the images are read.
 
     Args:
         path: Package directory.
         requested: Requested mode: ``"blend"``, ``"auto"`` or ``"sinc"``.
         options: SincOptions of the request; None uses the defaults.
-        downsample_shape: Requested (ny, nx) downsampled PSF shape; it is refused for a
-            versioned delivery.
         package: Open package supplying the manifest and arrays; None reads them from
             ``path``.
 
@@ -52,6 +49,11 @@ def route_interpolation(path, requested, options, downsample_shape, *, package=N
     if not isinstance(options, SincOptions):
         raise TypeError("sinc_options must be SincOptions")
     manifest = package._manifest if package else detect_delivery(path)
+    if package and package.product_id is not None:
+        if options.product_id not in (None, package.product_id):
+            raise ValueError("sinc_options.product_id differs from the open package")
+        if len(manifest["planes"]) > 1:
+            options = replace(options, product_id=package.product_id)
     if manifest is not None and is_blend and manifest["layout"] == "quadrant_rectangle":
         raise ValueError(
             "blend is unavailable for a quadrant delivery: "
@@ -63,8 +65,6 @@ def route_interpolation(path, requested, options, downsample_shape, *, package=N
     # Complete all file, declaration and integrity checks before any route gate.
     delivery = None
     if manifest is not None:
-        if downsample_shape is not None:
-            raise ValueError("Downsampling versioned sinc deliveries is not supported")
         delivery = load_delivery(path, manifest, options, package=package)
         if campaign_sampling_failed(delivery):
             raise ValueError(
@@ -146,36 +146,6 @@ def route_interpolation(path, requested, options, downsample_shape, *, package=N
         DeliveryBackend(delivery, reader, requested),
         InterpolationInfo(requested, "sinc", **base),
     )
-
-
-def cache_interpolation_identity(info, backend):
-    """Bind routing, declarations and dynamic reader receipt to caches.
-
-    Args:
-        info: Routing information of the product.
-        backend: Off-axis backend; a delivery backend with a reader adds its domain,
-            profile and receipt.
-
-    Returns:
-        Dictionary of the values that identify the interpolation route in a cache key.
-    """
-    identity = {
-        key: value
-        for key, value in asdict(info).items()
-        if key not in ("receipt", "manifest_json")
-    }
-    if isinstance(backend, DeliveryBackend) and backend.reader is not None:
-        reader = backend.reader
-        identity["sinchole_version"] = sinchole.__version__
-        identity["domain"] = (
-            reader.domain.kind,
-            reader.domain.boundary,
-            reader.domain.limits_xy_lod.tolist(),
-            reader.domain.radii_lod.tolist(),
-        )
-        identity["profile"] = reader.profile.identity
-        identity["dynamic_receipt_id"] = reader.grid.receipt_id
-    return identity
 
 
 def _options_identity(options):

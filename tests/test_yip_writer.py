@@ -8,6 +8,7 @@ from astropy.io import fits
 from optixstuff.grids import Frame, Image, Measure, PixelGrid
 
 from yippy import open_yip, write_yip
+from yippy.schema import PRODUCT_FILES
 
 
 def test_invalid_or_interrupted_write_retains_prior_generation(tmp_path, monkeypatch):
@@ -52,9 +53,6 @@ def test_invalid_or_interrupted_write_retains_prior_generation(tmp_path, monkeyp
 
 def test_point_samples_and_cds_default(tmp_path):
     """Fails if a point sample loses its cell area or its FITS sampling convention."""
-    from yippy._offax import OffAx
-    from yippy.schema import PRODUCT_FILES
-
     grid = PixelGrid.focal(4, 0.25, Frame(500.0, 6.0, "circumscribed"))
     values = np.ones((2, 4, 4)) * 3.0
     density = Image(values, grid, ("source",), Measure.density("grid"), "fraction")
@@ -79,14 +77,11 @@ def test_point_samples_and_cds_default(tmp_path):
         )
         fits.delval(path / PRODUCT_FILES[name], "SAMPKIND")
     package = open_yip(path)
-    kind = package.header.offaxis_psfs.sample_kind
-    assert kind == package.header.stellar_intensity.sample_kind == "point"
-    offaxis = OffAx(
-        package.offaxis_psfs, package.offsets_xy_lod, grid, True, True, sample_kind=kind
-    )
-    knot = offaxis.get_psf_by_offset_idx(1, 0)
-    assert knot.measure == density.measure
-    np.testing.assert_array_equal(knot.data, values[1])
+    for header in (package.header.offaxis_psfs, package.header.stellar_intensity):
+        assert header.sample_kind == "point"
+    image = package.prepare().points.image(1.0, 0.0)
+    assert image.measure == density.measure
+    np.testing.assert_array_equal(image.data, values[1])
     copy = open_yip(write_yip(tmp_path / "explicit", package))
     for name in ("offaxis_psfs", "stellar_intensity"):
         assert copy.fits_header(name)["SAMPKIND"] == "point"

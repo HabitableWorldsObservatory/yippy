@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "yippy"
 authors = [{ name = "Corey Spohn", email = "corey.a.spohn@nasa.gov" }]
-description = "A Python and JAX wrapper to create a coronagraph object from a yield input package, with sampling-admitted windowed-sinc reads"
+description = "Coronagraph yield input packages in Python and JAX: read at any place between their images, written from an optic, and exported"
 dependencies = [
   "astropy>=6.1",
   "numpy>=2.2",
@@ -50,10 +50,7 @@ content-type = "text/markdown"
 path = "README.md"
 
 [project.optional-dependencies]
-viz = ["eyepiece>=1.0.0", "matplotlib>=3.11.0"]
 docs = [
-  "eyepiece>=1.0.0",
-  "hwostyle>=1.7.0",
   "sphinx>=7.2.6",
   "myst-nb>=1.0.0",
   "sphinx-book-theme>=1.1.0",
@@ -62,12 +59,9 @@ docs = [
   "sphinx-design>=0.6.0",
   "ipykernel>=6.29.0",
   "ipython>=8.18.1",
-  "imageio-ffmpeg>=0.6.0",
   "matplotlib>=3.11.0",
 ]
 test = [
-  "eyepiece>=1.0.0",
-  "matplotlib>=3.11.0",
   "pytest>=9.0",
   "hypothesis>=6.79.1",
   # The budget plugin needs psutil where process-list commands are unavailable.
@@ -86,18 +80,9 @@ test = [
 library = "yippy"
 
 [tool.ineedvalidation.defaults]
-"tests/test_analytic_yip.py" = { case = "performance-curves", evidence = "code-verification" }
-"tests/test_direction_anchor.py" = { case = "psf-synthesis", evidence = "code-verification" }
-"tests/test_flux_and_centre.py" = { case = "psf-synthesis", evidence = "code-verification" }
-"tests/test_jax_contract.py" = { case = "performance-curves", evidence = "code-verification" }
-"tests/test_yip_contract.py" = { case = "coronagraph-table-contract", evidence = "code-verification" }
-"tests/test_export_agreement.py" = { case = "yip-export", evidence = "code-verification" }
-"tests/test_performance.py" = { case = "performance-curves", evidence = "code-verification" }
-"tests/test_fft_interpolation.py" = { case = "psf-synthesis", evidence = "code-verification" }
-"tests/test_map_methods.py" = { case = "performance-curves", evidence = "code-verification" }
-"tests/test_eqx_coronagraph.py" = { case = "performance-curves", evidence = "code-verification" }
-"tests/test_rebinning_metadata.py" = { case = "psf-synthesis", evidence = "code-verification" }
-"tests/test_real_psf_transforms.py" = { case = "psf-synthesis", evidence = "code-verification" }
+"tests/test_image_table.py" = { case = "coronagraph-table-contract", evidence = "code-verification" }
+"tests/test_export.py" = { case = "yip-export", evidence = "code-verification" }
+"tests/test_offset_blend.py" = { case = "psf-synthesis", evidence = "code-verification" }
 
 [tool.ruff]
 exclude = ["docs"]
@@ -117,11 +102,7 @@ convention = "google"
 
 [tool.pytest.ini_options]
 strict = true
-filterwarnings = [
-    "error",
-    # azimuthal_ring_mean is deprecated but still supported; its tests exercise it.
-    "ignore:leakage_rule 'azimuthal_ring_mean' is deprecated:DeprecationWarning",
-]
+filterwarnings = ["error"]
 markers = [
     "network: requires network access (skipped by default in CI)",
     "medium: tests with a 30-second default time budget",

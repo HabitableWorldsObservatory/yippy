@@ -20,12 +20,10 @@ from optixstuff.light import (
     Wavefront,
     is_unknown,
 )
-from optixstuff.optics import AbstractOptics
 from optixstuff.spectral import Band
 from optixstuff.testing_optics import check_optics
-from synthetic_yip import STELLAR_LEVEL, write_synthetic_yip
+from synthetic_yip import STELLAR_LEVEL
 
-from yippy import open_yip
 from yippy._sky_trans import average_sky
 from yippy.table import TableOptics
 from yippy.testing import _disk_average
@@ -55,7 +53,7 @@ def optic(radial):
 def test_every_leaf_of_a_table_is_an_array(tmp_path):
     """Fails if the band of a table is a leaf: its exposures could not be stacked."""
     optic = TableOptics(cf.write_closed_form(tmp_path / "band", band_nm=(475.0, 525.0)))
-    assert optic.table.bandpass == Band(475.0, 525.0)
+    assert optic.table.band == Band(475.0, 525.0)
     assert all(eqx.is_array(leaf) for leaf in jax.tree.leaves(optic))
 
 
@@ -94,15 +92,15 @@ def test_shared_contract(tmp_path):
     )
 
 
-def test_mask_coordinates_and_delivered_star(syn_coro_2d, synthetic_2d):
+def test_mask_coordinates_and_delivered_star(table_2d, synthetic_2d):
     """Fails if a mirrored image, a delivered star or an area factor is lost.
 
     A source at a delivered offset and a pose of one pixel have a Gaussian density at
     all pixel centers. Allow 128 roundings at peak for the Fourier shift and
     reconstruction. A star of diameter zero is a star and not a point.
     """
-    optic = TableOptics(syn_coro_2d)
-    grid = replace(syn_coro_2d.grid.to_arcsec(500.0), orientation=SkyOrientation(37))
+    optic = TableOptics(table_2d)
+    grid = replace(table_2d.grid.to_arcsec(500.0), orientation=SkyOrientation(37))
     step = synthetic_2d.pixscale
     shift = Pose([grid.step, 0.0])
     source = LOD * jnp.array([-3.0, 1.0])
@@ -264,7 +262,7 @@ def test_even_sky_on_a_map_that_is_not_square():
     np.testing.assert_allclose(average_sky(sky, "1d").data, level, rtol=0, atol=2e-3)
 
 
-def test_one_wavelength_and_scaling(syn_coro_1d):
+def test_one_wavelength_and_scaling(table_1d):
     """Fails if a missing wavelength is silently served or a scale is frozen.
 
     The level of a star keeps its fraction per lambda/D, so its density per square
@@ -279,17 +277,17 @@ def test_one_wavelength_and_scaling(syn_coro_1d):
 
     nodes = jnp.array([500.0, 600.0])
     expected = STELLAR_LEVEL / (LOD / 4 * np.array([1.0, 1.2])) ** 2
-    scaled = TableOptics(syn_coro_1d, band=Band(500.0, 600.0))
+    scaled = TableOptics(table_1d, band=Band(500.0, 600.0))
     np.testing.assert_allclose(
         levels(scaled, nodes), expected, rtol=0, atol=ulps(128, expected.max())
     )
-    alone = TableOptics(syn_coro_1d)
+    alone = TableOptics(table_1d)
     np.testing.assert_allclose(
         levels(alone, NODE), expected[0], rtol=0, atol=ulps(128, expected[0])
     )
     with pytest.raises(RuntimeError, match="no table"):
         jax.block_until_ready(levels(alone, nodes))
-    shifted = TableOptics(syn_coro_1d, band=Band(600.0, 600.0))
+    shifted = TableOptics(table_1d, band=Band(600.0, 600.0))
     np.testing.assert_allclose(
         levels(shifted, nodes[1:]), expected[1], rtol=0, atol=ulps(128, expected[1])
     )
@@ -325,16 +323,12 @@ def test_average_in_another_band(tmp_path):
         TableOptics(table, band=Band(500.0, 800.0))
 
 
-def test_own_lattice(tmp_path, optic):
+def test_own_lattice(optic):
     """Fails if ordinary light marks an image, or a point that is cut off does not.
 
     The square ends within a point of the last source, 8 lambda/D out, and light may
     come from 1.75 lambda/D inside it. Its images are moved by up to that much on a
-    stamp of 10, so they cover 1.5 lambda/D about the axis. On a wider grid the marks
-    must be those of the contract, which adds up the marks of every point. So must they
-    without an image on the axis, where the points inside the first offset have no
-    place. A single point renders with ringing below zero, which a point clips: 1e-6 of
-    the peak at this point, and up to 2e-5 at others of this table.
+    stamp of 10, so they cover 1.5 lambda/D about the axis.
     """
     grid = PixelGrid.regular((5, 5), LOD / 2, "arcsec")
     lattice = optic.lattice(grid)
@@ -346,22 +340,38 @@ def test_own_lattice(tmp_path, optic):
     light = jnp.ones((1, *lattice.grid.shape))
     assert not np.any(optic.apply(light, NODE, grid).status)
 
-    offsets = (0.9, 1.4, 2.0, 3.0, 5.0)
+
+@pytest.mark.parametrize("kind", ["line", "quadrant", "full"])
+def test_own_lattice_adds_up_its_points(tmp_path, monkeypatch, kind):
+    """Fails if light on all points at once is not the sum of its points.
+
+    A point without a budget for the operator is read by itself. Images are mirrored
+    into all quadrants or, for a full table, taken from their own side. On a wider grid
+    the marks must be those of the sum, also without an image on the axis, where the
+    points inside the first offset have no place. The render keeps the ringing below
+    zero that a single point clips, up to 4e-5 of the peak with all points lit.
+    """
+    radii, mask = (0.9, 1.4, 2.0, 3.0, 5.0), 6
+    offsets = radii if kind == "line" else cf.rings(radii)
+    if kind == "full":
+        offsets, mask = cf.rings(radii, range(0, 360, 45)), cf.ONE_SIDED
     table = cf.write_closed_form(
-        tmp_path / "yip", offsets, npix=48, step=0.25, diameters_lod=(0.0, 0.1)
+        tmp_path / "yip", offsets, npix=48, removed=mask, diameters_lod=(0.0, 0.1)
     )
-    other = TableOptics(table)
+    at_once = TableOptics(table)
+    monkeypatch.setattr("yippy.table.DEFAULT_MAX_BYTES", 1)
+    one_by_one = TableOptics(table)
+    assert one_by_one._own is None
     grid = PixelGrid.regular((11, 13), 0.9 * LOD, "arcsec", center=(3.0, 2.0))
-    points, pose = other.lattice(grid).grid, Pose([0.3 * LOD, 0.0])
-    light = jnp.zeros((1, *points.shape)).at[0, 1, 8].set(1.0)
-    fast = other.apply(light, NODE, grid, pose=pose)
-    slow = AbstractOptics.apply(other, light, NODE, grid, pose=pose)
+    points, pose = at_once.lattice(grid).grid, Pose([0.3 * LOD, 0.0])
+    light = jnp.asarray(np.random.default_rng(0).random((1, *points.shape)))
+    fast, slow = (o.apply(light, NODE, grid, pose=pose) for o in (at_once, one_by_one))
     np.testing.assert_array_equal(fast.status, slow.status)
     assert np.any(is_unknown(fast.status)) and not np.all(is_unknown(fast.status))
     known = ~np.asarray(is_unknown(fast.status))
     peak = float(slow.data.max())
     np.testing.assert_allclose(
-        fast.data[known], slow.data[known], rtol=0, atol=3e-6 * peak
+        fast.data[known], slow.data[known], rtol=0, atol=1e-4 * peak
     )
 
 
@@ -392,9 +402,9 @@ def test_refuse_points_too_far_apart(tmp_path):
         TableOptics(table).lattice(grid)
 
 
-def test_refuse_a_long_sum(syn_coro_1d):
+def test_refuse_a_long_sum(table_1d):
     """Fails if one image scaled over a band streams its own points for hours."""
-    optic = TableOptics(syn_coro_1d, band=Band(500.0, 600.0))
+    optic = TableOptics(table_1d, band=Band(500.0, 600.0))
     grid = PixelGrid.regular((4, 4), LOD, "arcsec")
     light = jnp.ones((8, *optic.lattice(grid).grid.shape))
     with pytest.raises(ValueError, match="single points"):
@@ -404,24 +414,3 @@ def test_refuse_a_long_sum(syn_coro_1d):
 def test_support_is_four_resolution_elements(optic):
     """Fails if the reach of a source that cannot be placed moves."""
     np.testing.assert_allclose(optic.support.radius_arcsec, 4 * LOD, rtol=1e-12)
-
-
-@pytest.mark.parametrize("kind", ["integral", "mean", "undersampled"])
-def test_refuse_pixel_response(tmp_path, kind):
-    """Fails if a pixel is integrated twice or an aliased density admitted."""
-    undersampled = kind == "undersampled"
-    package = write_synthetic_yip(
-        tmp_path / kind,
-        npix=24,
-        pixscale=0.6 if undersampled else 0.4,
-        header_overrides={} if undersampled else {"offaxis_psfs": {"SAMPKIND": kind}},
-    )
-    if undersampled:
-        with pytest.warns(UserWarning, match="Nyquist"):
-            table = open_yip(package.path).prepare()
-    else:
-        table = open_yip(package.path).prepare()
-    with pytest.raises(
-        ValueError, match="undersamples" if undersampled else "SAMPKIND"
-    ):
-        TableOptics(table)

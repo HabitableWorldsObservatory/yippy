@@ -1,0 +1,87 @@
+"""The delivered images of centered stars, read at any diameter between them."""
+
+import equinox as eqx
+import interpax
+import jax
+import jax.numpy as jnp
+import numpy as np
+from hwoutils.leaves import as_float_leaf
+from jaxtyping import Array
+from optixstuff.grids import Image, PixelGrid
+
+from .sampling import STELLAR_RECONSTRUCTION, density_image
+
+
+class _Cubic(interpax.CubicSpline):
+    """A cubic spline whose arrays are leaves of the module that holds it."""
+
+
+class _Monotone(interpax.PchipInterpolator):
+    """A monotone cubic whose arrays are leaves of the module that holds it."""
+
+
+class StarImages(eqx.Module):
+    """The images of centered stars, read between the delivered diameters.
+
+    The light of a pixel is a cubic spline through its logarithm, over the diameter.
+    Where a delivered star leaves the pixel dark it is a monotone cubic through the
+    light itself, held between the two samples around the diameter. A delivered
+    diameter gives its image to the last bit.
+
+    Attributes:
+        grid: Pixel grid of the images, in lambda/D.
+        images: Delivered images as light per pixel, shape (N, ny, nx).
+    """
+
+    grid: PixelGrid
+    images: Array
+    _log: _Cubic
+    _linear: _Monotone | None
+
+    def __init__(self, images, diameters_lod, grid: PixelGrid):
+        """Fit the curves on the host.
+
+        Args:
+            images: Delivered images, one for each star, as samples of the intensity
+                times the area of a pixel.
+            diameters_lod: Rising diameters of the stars in lambda/D.
+            grid: Pixel grid of the images.
+
+        Raises:
+            ValueError: If a sample is not a finite number of light.
+        """
+        dark = images == 0
+        if not np.all(np.isfinite(images) & (dark | (images >= np.finfo(float).tiny))):
+            raise ValueError("samples must be finite, and zero or a normal number")
+        self.grid, self.images = grid, as_float_leaf(images)
+        diameters, dark = as_float_leaf(diameters_lod), np.any(dark, axis=0)
+        self._linear = _Monotone(diameters, self.images) if np.any(dark) else None
+        self._log = _Cubic(diameters, jnp.log(jnp.where(dark, 1, self.images)))
+
+    @property
+    def diameters_lod(self) -> Array:
+        """Delivered diameters in lambda/D."""
+        return self._log.x
+
+    def image(self, diameter_lod) -> Image:
+        """Return the image of a centered star, as a density.
+
+        Args:
+            diameter_lod: Diameter in lambda/D, between the delivered ones.
+        """
+        diameters = self.diameters_lod
+        knot = jnp.searchsorted(diameters, diameter_lod, side="right") - 1
+        knot = jnp.clip(knot, 0, diameters.size - 1)
+        data = jnp.exp(self._log(diameter_lod))
+        if self._linear is not None:
+            left = jnp.minimum(knot, diameters.size - 2)
+            pair = self.images[left], self.images[left + 1]
+            low, high = jnp.minimum(*pair), jnp.maximum(*pair)
+            light = self._linear(diameter_lod)
+            # Select and not clip, so that a value on a bound keeps its slope.
+            light = jnp.where(light < low, low, jnp.where(light > high, high, light))
+            data = jnp.where(jnp.any(self.images == 0, axis=0), light, data)
+        # The sample itself at a delivered diameter, with the slope of the curve.
+        exact = self.images[knot] + (data - jax.lax.stop_gradient(data))
+        data = jnp.where(diameters[knot] == diameter_lod, exact, data)
+        return density_image(data, self.grid, STELLAR_RECONSTRUCTION)

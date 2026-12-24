@@ -8,7 +8,7 @@ from hwoutils.leaves import as_float_leaf
 from optixstuff.grids import Image, Measure
 from scipy.interpolate import CubicSpline, RectBivariateSpline
 
-from ._offax import LayoutKind
+from ._layout import LayoutKind
 from .sampling import STELLAR_RECONSTRUCTION
 
 

@@ -13,7 +13,7 @@ from jaxtyping import Array
 from scipy.interpolate import PchipInterpolator
 from scipy.optimize import isotonic_regression
 
-from ._offax import LayoutKind
+from ._layout import LayoutKind
 from ._sky_trans import SkySpline
 
 # Offsets whose distances from the axis differ by less than this fraction of (1 + r)
