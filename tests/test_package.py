@@ -10,6 +10,7 @@ from synthetic_yip import write_synthetic_yip
 from yippy import lod_inscribed_to_circumscribed, open_yip, write_yip
 from yippy.header import HeaderData
 from yippy.schema import PRODUCT_FILES
+from yippy.table import TableOptics
 from yippy.writer import yip_header
 
 
@@ -40,6 +41,16 @@ def test_round_trip_native_products(synthetic_2d, shipped, tmp_path):
             getattr(other.header, name).pixel_grid()
             == getattr(package.header, name).pixel_grid()
         )
+
+
+def test_a_package_that_is_not_ready_or_not_there_is_told(synthetic_1d):
+    """Fails if a slip ends in an attribute that is missing, or in 12 kB of cards."""
+    package = open_yip(synthetic_1d.path)
+    with pytest.raises(TypeError, match=r"open_yip\(path\)\.prepare\(\)"):
+        TableOptics(package)
+    with pytest.raises(FileNotFoundError, match=r"Did you mean: eac1_aavc_2d"):
+        open_yip("eac1_aavc")
+    assert "SIMPLE" not in repr(package) and len(repr(package)) < 1000
 
 
 def test_generation_checks_content(synthetic_1d, tmp_path):

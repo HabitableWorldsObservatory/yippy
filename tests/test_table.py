@@ -403,7 +403,8 @@ def test_average_in_another_band(tmp_path, optic):
     )
     assert here.cutoff == own.lattice(grid).cutoff == pytest.approx(1 / (0.92 * LOD))
     assert there.cutoff == pytest.approx(1 / (scale * 0.92 * LOD))
-    with pytest.raises(ValueError, match="fractional width"):
+    said = "430 to 570 nm is a band 28 percent wide.*over 21.4 percent.*up to 26.7:"
+    with pytest.raises(ValueError, match=said):
         TableOptics(table, band=Band(430.0, 570.0))
     shared = own.with_band(Band(600.0, 720.0))
     assert shared._own is own._own and shared.band == moved.band
