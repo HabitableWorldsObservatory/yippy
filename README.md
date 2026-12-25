@@ -228,10 +228,9 @@ table = package.prepare()
 
 The catalog is currently minimal. Long-term YIP hosting will be provided
 by ExEP, and only a handful of reference YIPs from the Coronagraph Design
-Survey are shipped here: `eac1_aavc_2d` and `eac1_optimal_order_6_1d`
-(used by the yippy paper validation pipeline and as the pyEDITH default
-coronagraph) and `usort_offaxis_ovc` (an off-axis vortex coronagraph
-design study). For production work or YIPs outside this set, manage your
+Survey are shipped here: `eac1_aavc_2d` (the default coronagraph of
+pyEDITH), `eac1_optimal_order_6_1d`, and `usort_offaxis_ovc` (an off-axis
+vortex coronagraph design study). For production work or YIPs outside this set, manage your
 own YIP paths and load them with `open_yip(path)`.
 
 The `eac1_aavc_2d` design is Susan Redmond's EAC1 apodized vortex

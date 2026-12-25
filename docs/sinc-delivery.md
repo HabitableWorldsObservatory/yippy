@@ -235,7 +235,7 @@ Independent checks must lie inside the served region and inside the stencil cove
 
 | Value | Meaning | `BUNIT` |
 | --- | --- | --- |
-| `point` | Intensity density evaluated at the pixel centre times the cell area. The reader divides by cell area to recover density per grid unit squared. | `incident_fraction_per_pixel` |
+| `point` | Intensity density evaluated at the pixel center times the cell area. The reader divides by cell area to recover density per grid unit squared. | `incident_fraction_per_pixel` |
 | `integral` | Photon fraction integrated over the cell with the declared pixel response, per incident photon. | `incident_fraction_per_pixel` |
 | `mean` | Mean photon fraction per $(\lambda_0/D)^2$ over the pixel. The reader multiplies by the pixel area. | `incident_fraction_per_lod2` |
 
@@ -246,7 +246,7 @@ declarations. Keep one source-independent normalization across the PSFs.
 Native five-file YIPs record the same declaration in the `SAMPKIND` FITS card
 of the off-axis and stellar intensity products. A native product without this
 card uses the CDS `point` convention. The CDS pipeline propagates intensity onto
-science-pixel centres and multiplies by `grid.weights`, the cell area. The sky
+science-pixel centers and multiplies by `grid.weights`, the cell area. The sky
 transmission product is dimensionless.
 
 ### Normalization
@@ -360,15 +360,12 @@ Every PSF cube carries these keywords. The parser compares each with the manifes
 | `NAXIS1`, `NAXIS2` | detector columns, rows | Equal to `detector_shape_yx`. |
 | `BUNIT` | `incident_fraction_per_pixel` or `incident_fraction_per_lod2` | Not read by the parser, but required by the request. |
 
-For a native yield input package, `MINLAM < MAXLAM` in `offax_psf.fits` declares
-a flat average over that interval on the $\lambda/D$ grid at `LAMBDA`. Place this
-grid at the centre of each observing band (Stark and Krist 2019, *Standardized
-Coronagraph Parameters for Input into Yield Calculations*). A producer computing
-one wavelength must write equal limits, as required above for a monochromatic
-delivery plane. A native package with both keys absent also represents one
-wavelength. The limits in `stellar_intens.fits` must agree with the off-axis
-limits. The limits in `sky_trans.fits` may differ. `N_LAM` serves only as a
-consistency check and falls outside the yield input package specification.
+In a native yield input package `MINLAM` and `MAXLAM` are the ends of the passband and
+`LAMBDA` is its center, for a flat spectrum (Stark and Krist 2019, *Standardized
+Coronagraph Parameters for Input into Yield Calculations*). yippy reads
+`MINLAM < MAXLAM` in `offax_psf.fits` as one average on the $\lambda/D$ grid at `LAMBDA`,
+and equal or absent limits as one wavelength. The limits in `stellar_intens.fits` must
+agree with the off-axis limits. The limits in `sky_trans.fits` may differ.
 
 The unit of `LAMBDA`, `MINLAM`, `MAXLAM` and `D` is read from the header comment (words
 such as `m`, `nm` or `micron`). With no recognizable unit the parser assumes meters and
@@ -430,8 +427,8 @@ package must live there.
 ## Annotated example
 
 The manifest below is complete and parses. Its geometry is deliberately tiny: a 4 by 4
-detector and an 18 by 18 node rectangle, which is the smallest quadrant that satisfies
-the 17-node minimum. A real delivery has the same keys with larger arrays. Text in
+detector and an 18 by 18 node rectangle, which is what the rule for nodes gives for a
+served limit of 0.76. A real delivery has the same keys with larger arrays. Text in
 angle brackets stands for a 64-character SHA-256 digest that the designer replaces
 with the hash of the named file. The test suite builds the matching small files and
 parses exactly this block.
@@ -489,7 +486,7 @@ parses exactly this block.
   "detector_convention": "pixel_midpoint_v1",
   "pixel_scale_lod_xy": [0.25, 0.25],
   "pixel_scale_arcsec_xy": [0.0034377467707849396, 0.0034377467707849396],
-  "sample_kind": "point",              // centre intensity times cell area
+  "sample_kind": "point",              // center intensity times cell area
   "pixel_response": "uniform square",
   "instrument_to_sky": null,
   "normalization": {

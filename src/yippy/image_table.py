@@ -55,11 +55,9 @@ class ImageTable(eqx.Module):
     ``open_yip(path).prepare()`` makes one. Lengths are in lambda/D of its frame, and
     images are densities on its own pixels. ``TableOptics`` turns it into an optic.
 
-    In offax_psf.fits, MINLAM below MAXLAM declares a flat average over that interval on
-    a lambda/D grid at LAMBDA (Stark and Krist 2019, "Standardized Coronagraph
-    Parameters for Input into Yield Calculations"). Equal or missing limits mean one
-    wavelength. The limits in stellar_intens.fits must agree, while sky_trans.fits may
-    differ.
+    MINLAM below MAXLAM in offax_psf.fits means a flat average over that interval on a
+    lambda/D grid at LAMBDA, and equal or missing limits mean one wavelength. The limits
+    in stellar_intens.fits must agree, while sky_trans.fits may differ.
 
     A source at a delivered offset has the delivered image to the last bit. Between
     offsets the images around it are moved to the source and mixed, with the light that

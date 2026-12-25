@@ -21,12 +21,11 @@ class HeaderData:
     Use pixel_grid() for pixel-center coordinates and the reference frame.
     D_INSC remains metadata; it does not change the native circumscribed frame.
 
-    In offax_psf.fits, MINLAM below MAXLAM declares the flat spectral average
-    over those limits on the lambda/D grid at LAMBDA. Place the grid at each
-    observing band's centre, as described by Stark and Krist (2019),
-    "Standardized Coronagraph Parameters for Input into Yield Calculations".
-    A producer computing one wavelength must write equal limits. Absent limits
-    also indicate one wavelength. stellar_intens.fits must declare matching
+    MINLAM and MAXLAM are the ends of the passband, LAMBDA is its center, and the
+    images are for a flat spectrum (Stark and Krist 2019, "Standardized Coronagraph
+    Parameters for Input into Yield Calculations"). yippy reads MINLAM below MAXLAM in
+    offax_psf.fits as one average over the band, on the lambda/D grid at LAMBDA, and
+    equal or absent limits as one wavelength. stellar_intens.fits must declare matching
     edges, while sky_trans.fits may differ.
 
     Attributes:
@@ -235,19 +234,12 @@ class HeaderData:
     def from_fits_header(header: fits.Header):
         """Parses a FITS header.
 
-        This parses the FITS header to initialize the HeaderData class,
-        checking for any unhandled fields.
-
         Args:
             header: The FITS header to parse.
 
         Returns:
             An initialized HeaderData object populated with values from the FITS
-            header.
-
-        Raises:
-            Warning:
-                Logs a warning for any unhandled fields in the FITS header.
+            header. Fields that it does not know are named in a warning of the log.
         """
         recognized_keys = set(
             [
