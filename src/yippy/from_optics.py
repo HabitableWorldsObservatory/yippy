@@ -563,11 +563,11 @@ def write_optics(
             transmission.
         diameter_m: Diameter of the pupil, for an optic that takes any wavelength.
             Otherwise it is found from the optic.
-        inscribed_diameter_m: Inscribed diameter of the pupil, for the mirror area.
-            The diameter if not given.
-        obscured: Obscured share of the mirror area. If not given, one minus the
-            optic's ``open_share``; the header says nothing of it if the optic does
-            not.
+        inscribed_diameter_m: Inscribed diameter of the pupil, for the header. The
+            mirror area does not follow from it. The diameter if not given.
+        obscured: Share of the disk of ``diameter_m`` that is not open, from which the
+            mirror area follows. If not given, one minus the optic's ``open_share``;
+            the header says nothing of it if the optic does not.
 
     Returns:
         The folder.
