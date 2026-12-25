@@ -79,16 +79,16 @@ the table is marked as unknown: two cells inside the table are the boundary.
 - There is no truth for a real map. Rebuilding the odd samples from the even
   ones (a table at half the sampling) errs by about 5 percent per pixel with the
   spline, 10 with the Keys cubic and 16 with linear.
-- On a field that is band-limited at the table pitch the spline errs by about 0.05
-  percent of a pixel in the dark hole at the median, and 0.3 at the 95th percentile. At
-  a hard edge it overshoots by up to 8 percent of the step.
+- On random speckles with the band limit of a stored map the spline errs by about 0.15
+  percent of a pixel at the median, and 2.4 at the 95th percentile, between speckles. At
+  a straight hard edge it overshoots by up to 11 percent of the step.
 - Within six cells of the table edge a pixel depends on the end condition of the
-  spline: changing it moves a pixel by up to 13 percent 2 to 3 cells from the
-  edge at a pitch of 0.125 lambda/D, and by under 0.1 percent beyond 8 cells.
+  spline: changing it moves a pixel by up to 7 percent 2 to 3 cells from the
+  edge at a pitch of 0.125 lambda/D, and by 0.1 percent at most beyond 8 cells.
   The edge of the public table is at 32 lambda/D, in the bright field outside
   the working angles.
 - Because the spline has no finite reach, it is not for maps with zero-filled
   masks: zeroing the public map beyond a straight mask edge moves the spline
-  read by up to 2.7 percent 2 to 3 cells from the edge, 0.8 percent at 3 to 4
-  cells and 0.18 percent at 4 to 6 cells.
+  read by 0.4 percent at the median 2 to 3 cells from the edge, 0.1 percent at 3 to 4
+  cells and 0.02 percent at 4 to 6 cells, and by up to 5 percent in the faintest pixels.
 - A rotated or sheared grid is read with a local cubic kernel in place of the spline.

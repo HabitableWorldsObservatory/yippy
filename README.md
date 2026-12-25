@@ -142,10 +142,15 @@ What its readings are worth, from coronagraphs with a closed form:
 - **One wavelength used over a band** is right for a mask whose size follows lambda/D.
   For a hard spot of fixed angular radius, 2.5 lambda/D, and 10 percent from the
   central wavelength, the light in the core is 2.1 (blue) and 0.38 (red) of the truth
-  at 2.5 lambda/D, 1.16 and 0.69 at 3, and right from 4 outward. The starlight is 1.65
-  and 0.70 of the truth.
+  at 2.5 lambda/D, 1.16 and 0.69 at 3, and right from 4 outward. The starlight
+  beyond 3 lambda/D is 0.4 to 4 (blue) and 0.5 to 0.8 (red) of the truth, by the place
+  and the Lyot stop.
 - **A star beside the axis** is read from the images of centered stars. In two public
   packages its mean leak is 1.5 to 3.3 times that of the images at the first offsets.
+- **A point nearer than 0.3 lambda/D to the axis** is bright in `eac1_aavc_2d` only at the
+  edge of its image, 35 lambda/D out. Read between the samples, that light rings by up
+  to 1e-8 per square lambda/D in the dark zone, where the file has 1e-12 to 1e-9. A
+  star is read from the images of stars, which do not ring.
 - **An even sky** is the delivered map. The part of it that changes sign through the
   center scatters by 3 percent in the public packages, in patches of one lambda/D, as
   an average over about 1000 random skies would. That is an inference, and no header
@@ -233,10 +238,9 @@ table = package.prepare()
 
 The catalog is currently minimal. Long-term YIP hosting will be provided
 by ExEP, and only a handful of reference YIPs from the Coronagraph Design
-Survey are shipped here: `eac1_aavc_2d` and `eac1_optimal_order_6_1d`
-(used by the yippy paper validation pipeline and as the pyEDITH default
-coronagraph) and `usort_offaxis_ovc` (an off-axis vortex coronagraph
-design study). For production work or YIPs outside this set, manage your
+Survey are shipped here: `eac1_aavc_2d` (the default coronagraph of
+pyEDITH), `eac1_optimal_order_6_1d`, and `usort_offaxis_ovc` (an off-axis
+vortex coronagraph design study). For production work or YIPs outside this set, manage your
 own YIP paths and load them with `open_yip(path)`.
 
 The `eac1_aavc_2d` design is Susan Redmond's EAC1 apodized vortex
