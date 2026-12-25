@@ -109,17 +109,25 @@ def test_optic_of_a_delivery(tmp_path, reader):
     np.testing.assert_allclose(star.data * lod**2, 1e-10 / 0.4**2, rtol=1e-9)
 
 
-@pytest.mark.parametrize("defect", ["schema", "hash", "header", "duplicate", "hole"])
+@pytest.mark.parametrize(
+    "defect", ["schema", "hash", "header", "negative", "duplicate", "hole"]
+)
 def test_delivery_corruption(tmp_path, defect):
-    """Fails if auto hides malformed declarations or corrupt measured data."""
-    m = write_delivery(tmp_path)
+    """Fails if auto hides malformed declarations or corrupt measured data.
+
+    The samples are looked at 65536 at a time, and the negative one is the last of more.
+    """
+    m = write_delivery(tmp_path, npix=16 if defect == "negative" else 4)
     if defect == "schema":
         m["schema"] = "sinc-delivery-99"
     elif defect == "hash":
         m["planes"][0]["psf_sha256"] = "0" * 64
-    elif defect == "header":
+    elif defect in ("header", "negative"):
         with fits.open(tmp_path / "nodes.fits", mode="update") as hdus:
-            hdus[0].header["PIXSCALE"] = 0.2
+            if defect == "header":
+                hdus[0].header["PIXSCALE"] = 0.2
+            else:
+                hdus[0].data[-1, -1, -1] = -1e-3
         m["planes"][0]["psf_sha256"] = file_sha256(tmp_path / "nodes.fits")
     else:
         path = tmp_path / "training.csv"

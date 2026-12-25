@@ -162,6 +162,18 @@ def test_clear_pupil_keeps_its_closed_forms(clear, record_property):
     record_property("sky", off)
     assert off <= bound, f"the sky is off by {off:.3g}"
 
+    # In lambda/D the image of one wavelength is that of any other, so the band's edges
+    # differ from the average as much as its center does.
+    header, worst = fits.getheader(path / "offax_psf.fits"), 0.0
+    shape = (header["NAXIS1"],) * 2
+    whole = PixelGrid.regular(shape, header["PIXSCALE"] * LOD, "arcsec")
+    for at in (2.0, 0.7 * header["REACH"]):
+        at = jnp.array([at * LOD, 0.0])
+        mean = _mean_image(ClearPupil(), at, None, whole)
+        one = ClearPupil().columns(at, None, [CENTER], whole).data[0]
+        worst = max(worst, float(np.max(np.abs(one - mean)) / np.max(mean)))
+    assert header["CHROMERR"] == pytest.approx(worst, rel=0.05)
+
 
 @pytest.mark.slow(reason="writing a package asks an optic for hundreds of images")
 def test_line_of_sources_serves_a_round_optic(clear):

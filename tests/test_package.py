@@ -66,6 +66,9 @@ def test_each_file_is_read_once(tmp_path, monkeypatch):
         return original(path, *args, **kwargs)
 
     monkeypatch.setattr(fits, "getdata", record)
+    # A list of offsets may also be a row of all x above a row of all y.
+    listed = fixture.path / PRODUCT_FILES["offsets_xy_lod"]
+    fits.writeto(listed, fixture.offsets.T, overwrite=True)
     package = open_yip(fixture.path)
     assert not reads
     # A new date alone is no change.
@@ -81,7 +84,8 @@ def test_each_file_is_read_once(tmp_path, monkeypatch):
 def test_header_facts(tmp_path):
     """Fails if a length in another unit, or a pupil's name, is lost on the way.
 
-    A card that names no unit is in its default one: um for wavelengths, m for D.
+    A card that names no unit is in its default one: um for wavelengths, m for D. A
+    package that names no center has it in the middle of the image.
     """
     cards = {
         name: {
@@ -93,6 +97,8 @@ def test_header_facts(tmp_path):
             "D_INSC": (5.0, "no unit"),
             "JITTER": (1.5, "mas"),
             "WFE": (0.25, "nm"),
+            "XCENTER": None,
+            "YCENTER": None,
         }
         for name in ("offaxis_psfs", "stellar_intensity", "sky_transmission")
     }
@@ -102,6 +108,7 @@ def test_header_facts(tmp_path):
     copy = open_yip(write_yip(tmp_path / "copy", open_yip(fixture.path)))
     table = copy.prepare()
     assert table.grid.frame.diameter_m == 6.0
+    assert (table.grid.center_x, table.grid.center_y) == (3.5, 3.5)
     header = table.header
     assert header.diameter_m == 6.0 and header.diameter_inscribed_m == 5.0
     assert header.pixscale_lod == 0.25 and header.maxlam_nm == 500.0
@@ -110,6 +117,8 @@ def test_header_facts(tmp_path):
     assert header.jitter_mas == 1.5 and header.wfe_pm == pytest.approx(250.0)
     assert table.header.pupil_id == "A" and table.name == "copy"
     assert lod_inscribed_to_circumscribed(5.0, table.grid.frame, 5.0) == 6.0
+    with pytest.raises(ValueError, match="no larger than D"):
+        lod_inscribed_to_circumscribed(5.0, table.grid.frame, 7.0)
     assert yip_header(table.grid, pupil_id="N")["PUPIL_ID"] == "N"
     with pytest.raises(ValueError, match="non-empty"):
         yip_header(table.grid, pupil_id="")
