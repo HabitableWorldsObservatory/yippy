@@ -18,15 +18,17 @@ from yippy.table import TableOptics
 
 CURVES = ("core_thruput", "core_area", "raw_contrast", "core_mean_intensity")
 
-# Of the public package, from tabulated records that an older version kept: a circle of
-# 0.7 lambda/D, the leakage averaged over position angle. Separations, then the curves
-# above, then occ_trans.
+# Of the public package: a circle of 0.7 lambda/D, the leakage averaged over position
+# angle. Separations, then the curves above, then occ_trans. Throughput and sky are from
+# tabulated records that an older version kept. The star is 1e6 times brighter beyond 28
+# lambda/D, and the Fourier series of its image rings from there: the leakage is that of
+# the series after the light beyond 26.5 lambda/D is cut out smoothly.
 PUBLIC = (
     [2.8631735754837253, 5.302995261381108, 11.270327401534638, 23.270327091619475],
     [0.0837152, 0.164084, 0.224912, 0.254665],
     [1.53938, 1.53938, 1.53938, 1.53938],
-    [1.73817e-10, 2.71006e-11, 1.7262e-11, 3.19118e-11],
-    [5.90786e-13, 1.80542e-13, 1.57629e-13, 3.29956e-13],
+    [1.73766e-10, 2.70368e-11, 1.71416e-11, 3.16173e-11],
+    [5.90660e-13, 1.80133e-13, 1.56546e-13, 3.26946e-13],
     [0.276167, 0.403713, 0.479463, 0.511424],
 )
 
@@ -67,14 +69,15 @@ def test_the_working_angle_is_where_the_light_rises(throughput, expected):
 def test_the_files_hold_the_closed_form(optic, synthetic_2d, tmp_path):
     """Fails if light is lost in a circle, or a contrast is a mean and not a sum.
 
-    Eight points for each pixel weigh the circle to 1e-3. The working angle is read
-    between the separations of the files, 0.5 lambda/D apart.
+    The even star stops at the end of the image, which is worth 1e-4 in the last
+    circles. The working angle is read between the separations of the files, 0.5
+    lambda/D apart.
     """
     system = export_exosims(optic, output_dir=tmp_path)["starlightSuppressionSystems"]
     separations = fits.getdata(tmp_path / "core_thruput.fits")[:, 0]
     *curves, sky = _closed_form(synthetic_2d, separations)
     for curve, expected in zip(CURVES, curves, strict=True):
-        np.testing.assert_allclose(_column(tmp_path, curve), expected, rtol=2e-3)
+        np.testing.assert_allclose(_column(tmp_path, curve), expected, rtol=2e-4)
     np.testing.assert_allclose(_column(tmp_path, "occ_trans"), sky, rtol=0, atol=0.02)
     assert (
         system
@@ -86,17 +89,17 @@ def test_the_files_hold_the_closed_form(optic, synthetic_2d, tmp_path):
 
 
 def test_the_files_of_a_public_package(shipped_table, tmp_path):
-    """Fails if a curve of the public package moves.
+    """Fails if a curve of the public package moves, or if its bright rim leaks inward.
 
-    The older records interpolated the images on ten points per pixel and the files are
-    measured on eight, which is worth 1e-3. The sky transmission is averaged over the
-    symmetry of the table first: up to 6e-3 of its largest value.
+    The older records interpolated the images on ten points per pixel, which is worth
+    1e-4. The sky transmission is averaged over the symmetry of the table first: up to
+    6e-3 of its largest value.
     """
     separations, *curves, sky = PUBLIC
     optic = TableOptics(shipped_table)
     export_exosims(optic, separations_lod=separations, output_dir=tmp_path)
     for curve, expected in zip(CURVES, curves, strict=True):
-        np.testing.assert_allclose(_column(tmp_path, curve), expected, rtol=2e-3)
+        np.testing.assert_allclose(_column(tmp_path, curve), expected, rtol=2e-4)
     np.testing.assert_allclose(
         _column(tmp_path, "occ_trans"), sky, rtol=0, atol=6e-3 * max(sky)
     )

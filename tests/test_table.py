@@ -414,7 +414,7 @@ def test_light_on_another_lattice(optic):
     """Fails if light on points of the caller is rendered on the optic's own points."""
     grid = PixelGrid.regular((6, 9), LOD / 2, "arcsec")
     points = PixelGrid.regular((1, 2), 0.45 * LOD, "arcsec", center=(-5.0, 0.0))
-    lattice = Lattice(points, 1 / LOD, half=None)
+    lattice = Lattice(points, 1 / LOD, points=None)
     light = jnp.array([[[1.0, 3.0]]])
     image = optic.apply(light, NODE, grid, lattice=lattice)
     at = (2.25, 2.7)

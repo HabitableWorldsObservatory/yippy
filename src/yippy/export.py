@@ -12,16 +12,16 @@ import json
 from pathlib import Path
 
 import astropy.io.fits as pyfits
+import jax
 import numpy as np
 from hwoutils.constants import arcsec2rad, um2nm
-from hwoutils.map_coordinates import map_coordinates
-from optixstuff.apertures import Circular
+from hwoutils.quadrature import gauss_legendre_rule
+from hwoutils.short_read import ShortRead
 from optixstuff.grids import Frame, Image, Measure, PixelGrid
 from optixstuff.light import is_unknown
 from optixstuff.radial import radial_profile
 from scipy.interpolate import PchipInterpolator
 from scipy.optimize import root_scalar
-from scipy.signal import fftconvolve
 
 from .logger import logger
 from .table import TableOptics
@@ -29,64 +29,43 @@ from .table import TableOptics
 _PITCH_LOD = 0.25
 """Pitch of the images of an optic that has no pixels of its own, in lambda/D."""
 
-_FINER = 8
-"""Points for each pixel, on each side, of the map of the light inside a circle."""
-
 _ARC_LOD = 0.25
 """Largest step along a ring, in lambda/D."""
 
 
 class _Circle:
-    """The light inside a circle about any place of a map of light.
+    """The light inside a circle about any place of an image.
 
-    The map is band limited, so its Fourier series reads it on ``_FINER`` points for
-    each pixel, and the circle weighs each point by the share of its cell inside.
+    The image has no waves finer than its cutoff, so a short read gives it at the points
+    of a rule that is even in angle and Gaussian in the radius squared. It takes only
+    the pixels around: a Fourier series of the whole image would ring in the dark, where
+    the image is a millionth of its bright rim.
     """
 
-    def __init__(self, grid, radius_lod, wavelength_nm, lod):
-        """Prepare the points and the weights of a circle for the maps of a grid."""
-        pitch = grid.step / lod
-        self.step = pitch / _FINER
-        x, y = (np.asarray(axis, dtype=float) / lod for axis in grid.coordinates())
-        self.x0 = x[0, 0] - pitch / 2 + self.step / 2
-        self.y0 = y[0, 0] - pitch / 2 + self.step / 2
-        offset = (1 / _FINER - 1) / 2
-        # Rows of the discrete Fourier transform read at the centers of the fine cells.
-        self.by, self.bx = (
-            np.exp(
-                2j
-                * np.pi
-                * np.outer(np.arange(n * _FINER) / _FINER + offset, np.fft.fftfreq(n))
-            )
-            / n
-            for n in grid.shape
-        )
-        half = int(np.ceil(radius_lod / self.step)) + 1
-        frame = grid.frame
-        small = PixelGrid.regular(
-            (2 * half + 1, 2 * half + 1),
-            self.step * lod,
-            "arcsec",
-            frame=frame,
-        )
-        weights = Circular(radius_lod).weights_on(
-            small, np.array([half, half], dtype=float), wavelength_nm=wavelength_nm
-        )
-        self.weights = np.asarray(weights.weights, dtype=float) * self.step**2
-        self.pitch = pitch
+    def __init__(self, grid, cutoff, radius_lod, lod):
+        """Prepare the read and the rule for images on a grid, dark beyond their end."""
+        margin = ShortRead.margin
+        count = tuple(n + 2 * margin for n in grid.shape)
+        self.grid, self.lod, self.margin = grid, lod, margin
+        self.short = ShortRead(cutoff * grid.step, count)
+        self.read = jax.jit(self.short.at)
+        order = 8 + 4 * int(np.ceil(radius_lod))
+        square, part = gauss_legendre_rule(0.0, 1.0, order)
+        angle = np.pi * np.arange(2 * order) / order
+        out = radius_lod * np.sqrt(square)[:, None]
+        self.x, self.y = np.ravel(out * np.cos(angle)), np.ravel(out * np.sin(angle))
+        self.weights = np.repeat(part, 2 * order) * np.pi * radius_lod**2 / (2 * order)
 
-    def map(self, density):
-        """The light inside the circle about each point of a density per lod^2."""
-        fine = np.real(self.by @ np.fft.fft2(density) @ self.bx.T)
-        return fftconvolve(fine, self.weights, mode="same")
+    def table(self, density):
+        """What :meth:`at` reads of an image, in light per lod^2."""
+        return self.short.filtered(np.pad(density, self.margin))
 
-    def at(self, circles, x, y):
-        """Read such a map at places in lambda/D."""
-        coords = np.stack([(y - self.y0) / self.step, (x - self.x0) / self.step])
-        return np.asarray(
-            map_coordinates(circles, coords, order=3, mode="constant", cval=0.0),
-            dtype=float,
-        )
+    def at(self, table, x, y):
+        """The light inside the circle about places in lambda/D."""
+        at = (np.add.outer(a, b) * self.lod for a, b in ((x, self.x), (y, self.y)))
+        columns, rows = self.grid.unit_to_pixel(*at)
+        light = self.read(table, columns + self.margin, rows + self.margin)
+        return np.asarray(light, dtype=float) @ self.weights
 
 
 def _images(optics, wavelength_nm, separations_lod):
@@ -141,12 +120,11 @@ def _measure(
             smallest = np.asarray(optics.table.stars.diameters_lod).min()
             diameter_arcsec = float(smallest) * optics.lod_arcsec(wavelength_nm)
     nodes = np.array([wavelength_nm])
-    circle = _Circle(grid, radius_lod, wavelength_nm, lod)
 
     x, y = (np.asarray(axis) / lod for axis in grid.coordinates())
 
     def density(offset, diameter):
-        """The image of a source as light per lod^2, and where it is unknown.
+        """The image of a source in light per lod^2, what is unknown, and its cutoff.
 
         The image is None if it is unknown in the circle around the source.
         """
@@ -156,18 +134,22 @@ def _measure(
         unknown = np.asarray(is_unknown(image.status)).reshape(grid.shape)
         near = np.hypot(x - offset[0] / lod, y - offset[1] / lod) <= radius_lod
         if not inside or np.any(unknown & near):
-            return None, unknown
+            return None, unknown, image.cutoff
         data = np.asarray(image.data, dtype=float).reshape(grid.shape) * lod**2
-        return data, unknown
+        return data, unknown, image.cutoff
 
-    star, unknown = density([0.0, 0.0], diameter_arcsec)
+    star, unknown, cutoff = density([0.0, 0.0], diameter_arcsec)
     if star is None:
         raise ValueError("the optic has no image of this star")
-    star, dark = circle.map(star), np.hypot(x, y)[unknown]
+    circle = _Circle(grid, cutoff, radius_lod, lod)
+    star, dark = circle.table(star), np.hypot(x, y)[unknown]
+    # The same number of places on every ring, for one program.
+    count = max(16, int(np.ceil(2 * np.pi * separations.max() / _ARC_LOD)))
+    angle = 2 * np.pi * np.arange(count) / count
     throughput = np.full(separations.size, np.nan)
     leakage = np.empty(separations.size)
     for i, s in enumerate(separations):
-        planet, _ = density([s * lod, 0.0], None)
+        planet = density([s * lod, 0.0], None)[0]
         # The light of the star is averaged over circles all around it.
         if planet is None or np.any(np.abs(dark - s) <= radius_lod):
             if not default:
@@ -175,14 +157,12 @@ def _measure(
                     f"the optic has no image of a source at {s:g} lambda/D"
                 )
             continue
-        light = circle.at(circle.map(planet), np.array([s]), np.zeros(1))[0]
+        light = circle.at(circle.table(planet), np.array([s]), np.zeros(1))[0]
         throughput[i] = max(light, 0.0)
-        count = max(16, int(np.ceil(2 * np.pi * s / _ARC_LOD)))
-        angle = 2 * np.pi * np.arange(count) / count
         leakage[i] = circle.at(star, s * np.cos(angle), s * np.sin(angle)).mean()
     held = np.isfinite(throughput)
     separations, throughput = separations[held], throughput[held]
-    leakage, pitch = leakage[held], circle.pitch
+    leakage, pitch = leakage[held], grid.step / lod
     # A sky of 1 per arcsec^2 gives the transmission itself.
     sky = optics.uniform(np.array([arcsec2rad**-2]), nodes, sky_grid)
     transmission = np.asarray(sky.data, dtype=float).reshape(sky_grid.shape)

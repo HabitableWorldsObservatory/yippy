@@ -80,7 +80,7 @@ class ClearPupil(AbstractOptics):
     def lattice(self, grid):
         """Return a few points, for their cutoff."""
         cutoff = D / (BAND.low_nm * 1e-9) * arcsec2rad
-        return Lattice(PixelGrid.regular((41, 41), 0.25 / cutoff, "arcsec"), cutoff, 10)
+        return Lattice(PixelGrid.regular((41, 41), 0.25 / cutoff, "arcsec"), cutoff)
 
 
 class RingedSky(ClearPupil):
