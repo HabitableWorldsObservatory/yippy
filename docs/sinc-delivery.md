@@ -225,7 +225,8 @@ The quadrant declaration is an object. The parser checks every key listed.
 | `bounds_lod` | For `box`, `[[xmin, xmax], [ymin, ymax]]`. Otherwise null. |
 | `radii_lod` | For `annulus`, `[inner, outer]` with `0 <= inner < outer`. Otherwise null. |
 
-Every number has absolute value at most $10^{6}$ and is zero or a normal number. A
+Every number has absolute value at most $10^{6}$ and is zero or a normal number, and
+a radius that is not zero is at least $10^{-6}$. A
 caller may restrict the domain with `SincOptions(domain=...)` but never widen it.
 Independent checks must lie inside the served region and inside the stencil coverage.
 
