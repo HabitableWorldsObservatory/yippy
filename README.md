@@ -174,12 +174,15 @@ diameters follow from `error` (0.02 unless given): the largest error of the read
 a source over the largest peak of an image, for a star over the peak of its image, and
 for the sky in transmission. It checks between the offsets with the reader itself,
 reads the finished package back through `TableOptics`, and refuses if it is beyond
-the error. A live optic is slow at this, and nothing is printed on the way: 70 offsets out
-to 14 lambda/D of a vortex on 128 pupil samples took ten minutes on one core. A smaller
-`reach_lod` or a larger `error` needs fewer images. The errors are bounds at the places that it checked; elsewhere the reader
+the error. The errors are bounds at the places that it checked; elsewhere the reader
 was within them on the optics of the tests.
 
-- **Layout.** An optic with two mirrors gets a quadrant, any other a full table. One
+A live optic is slow at this, and nothing is printed on the way: 70 offsets out to
+14 lambda/D of a vortex on 128 pupil samples took ten minutes on one core. A smaller
+`reach_lod` or a larger `error` needs fewer images.
+
+- **Layout.** An optic that looks the same mirrored left to right and top to bottom
+  gets a quadrant, any other a full table. One
   line of sources is used only where the reader reads it right off its axis, as for a
   clear pupil. The reader moves the images of a line and does not turn them, so a
   round coronagraph needs a quadrant too.
