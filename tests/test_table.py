@@ -245,15 +245,15 @@ def test_marks_where_an_image_ends(tmp_path, optic):
 
     A table along +x is moved by 8 lambda/D for a source at (0, -8), and its stamp ends
     at 10, so nothing is known from 2 above the axis on, nor from 2 right of it. The
-    detector is displaced by (1, -0.5), and the ends move with the image. On the stamp
+    detector is displaced by (1, 0.5), and the ends move with the image. On the stamp
     of a delivered offset nothing ends. Without an image on the axis, a point nearer
     than the first offset is unknown.
     """
     grid = PixelGrid.regular((30, 30), 0.5 * LOD, "arcsec")
     x, y = (np.asarray(axis) / LOD for axis in grid.coordinates())
-    pose = Pose(LOD * np.array([1.0, -0.5]))
+    pose = Pose(LOD * np.array([1.0, 0.5]))
     image = optic.columns([0.0, -8 * LOD], None, NODE, grid, pose=pose)
-    u, v = x - 1.0, y + 0.5
+    u, v = x - 1.0, y - 0.5
     cut = np.asarray(image.status) & SOURCE_LEFT_OUT != 0
     np.testing.assert_array_equal(cut, (v > 1.5) | (u > 1.5))
     truth = cf.images(u, v)(0.0, -8.0) / LOD**2

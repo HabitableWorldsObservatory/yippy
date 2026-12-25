@@ -119,12 +119,14 @@ def test_delivered_offset_is_exact(tmp_path, sparse, kind):
 
     def stored(x, y):
         index = int(np.argmin(np.hypot(*(np.asarray(offsets) - (x, y)).T)))
-        return points.images[index] / table.grid.pixel_area
+        return np.asarray(offsets)[index], points.images[index] / table.grid.pixel_area
 
-    np.testing.assert_array_equal(_read(table, at), stored(*at))
+    _, image = stored(*at)
+    np.testing.assert_array_equal(_read(table, at), image)
     for u, v in ((-1, 1), (1, -1)):
-        there = u * at[0], v * at[1]
-        turned = stored(*there) if kind == "full" else stored(*at)[::v, ::u]
+        there, turned = (u * at[0], v * at[1]), image[::v, ::u]
+        if kind == "full":
+            there, turned = stored(*there)
         if kind != "axis" or v > 0:  # a source on the axis is on neither side of it
             np.testing.assert_array_equal(_read(table, there), turned)
 
