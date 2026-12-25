@@ -96,6 +96,10 @@ def test_star_between_diameters():
     for size in (0.1, 0.25):
         at, beside = slope(size), slope(size + 1e-6)
         np.testing.assert_allclose(at, beside, rtol=1e-3, atol=1e-3)
+    # Of one star beside the point the light grows as the square, up to that star.
+    two = StarImages(images[:2], diameters[:2], stars.grid)
+    slope = jax.jacfwd(lambda size: two.image(size).integrated().data)(0.1)
+    np.testing.assert_allclose(slope[0, 0], 2 * (lit[1] - lit[0]) / 0.1, rtol=1e-12)
 
 
 def test_a_line_on_both_sides_of_the_axis_says_what_it_leaves_out():

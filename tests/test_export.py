@@ -8,12 +8,13 @@ from astropy.io import fits
 from hwoutils.conversions import lambda_d_to_arcsec
 from optixstuff.aperture_table import IdealCircle
 from optixstuff.grids import Frame, PixelGrid
+from optixstuff.light import PIXEL_UNKNOWN, Image
 from optixstuff.spectral import Band
 from optixstuff.toy_optics import ToyCoronagraph
 from synthetic_yip import write_synthetic_yip
 
 from yippy import open_yip
-from yippy.export import _inner_working_angle, export_ayo_csv, export_exosims
+from yippy.export import _inner_working_angle, _measure, export_ayo_csv, export_exosims
 from yippy.table import TableOptics
 
 CURVES = ("core_thruput", "core_area", "raw_contrast", "core_mean_intensity")
@@ -175,6 +176,33 @@ def test_an_unknown_edge_costs_the_circles_that_reach_it(tmp_path):
     )
     separations = np.loadtxt(path, delimiter=",", skiprows=1)[:, 0]
     np.testing.assert_array_equal(separations, np.arange(0.125, 3.0, 0.25))
+
+    # A pixel outside the circle can still enter the interpolation stencil.
+    # One that is no number does not spoil either exported integral.
+    class MissingPixel(ToyCoronagraph):
+        fill: float = 0.0
+
+        def columns(self, offset, diameter, nodes, grid, *args, **kwargs):
+            x, y = grid.coordinates()
+            missing = (x > 1.7 * self.lod_arcsec(500.0)) & (y == 0)
+            data = np.where(missing, self.fill, 1.0)
+            return Image(
+                data,
+                np.where(missing, PIXEL_UNKNOWN, 0),
+                grid,
+                (),
+                "density",
+                1 / self.lod_arcsec(500.0),
+            )
+
+    def export(fill):
+        optic = MissingPixel(Band(499.0, 501.0), 6.0, 0.2, fill=fill)
+        return _measure(optic, 500.0, [1.0], 0.7, 0.0)[1]
+
+    baseline, changed = export(0.0), export(np.nan)
+    for name in ("throughput", "leakage"):
+        assert baseline[name].size == 1
+        np.testing.assert_array_equal(baseline[name], changed[name])
 
 
 def test_ayo_columns_and_the_contrast_floor(optic, synthetic_2d, tmp_path):

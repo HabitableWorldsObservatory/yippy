@@ -97,7 +97,10 @@ class StarImages(eqx.Module):
     def _follow_power(self, diameter_lod):
         """Return the light of the pixels that no star but a point leaves dark."""
         smallest = self.diameters_lod[int(self._with_point)]
-        near = diameter_lod < smallest
+        # With one star beside the point no spline goes on from it, and its slope is
+        # that of the power.
+        lone = self._log is None
+        near = diameter_lod <= smallest if lone else diameter_lod < smallest
         data, power = self.images[-1], 2.0
         if self._log is not None:
             data = jnp.exp(self._log(jnp.log(jnp.where(near, smallest, diameter_lod))))
