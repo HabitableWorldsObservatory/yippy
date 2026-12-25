@@ -1,6 +1,5 @@
 """A delivered coronagraph table as an optic: images of points, stars and the sky."""
 
-import math
 from dataclasses import replace
 
 import equinox as eqx
@@ -289,8 +288,7 @@ class TableOptics(AbstractOptics):
                 f"the points of this table are {apart:.3g} of its shortest wave apart, "
                 f"and extended light needs {_WIDEST_PITCH} or less"
             )
-        half = math.ceil(4 / (1 - 2 * apart) * (1 - _ROUND))
-        return Lattice(points, cutoff, half, _BLEND_ERROR)
+        return Lattice(points, cutoff, values_error=_BLEND_ERROR)
 
     def coarse(self, rule: BandRule, n: int) -> BandRule:
         """Return a rule with fewer nodes, a subset of ``rule`` for one wavelength."""
