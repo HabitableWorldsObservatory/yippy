@@ -61,7 +61,7 @@ def test_a_moved_image_follows_its_formula():
 def test_star_between_diameters():
     """Fails if a pixel is not read from its own curve, or a delivered star is changed.
 
-    Two pixels hold what a mask of fourth order leaves, beside 1e-30 of a point and
+    Two pixels hold what a mask of sixth order leaves, beside 1e-30 of a point and
     beside nothing of it, and are read as that law. One that a star leaves dark follows
     the monotone cubic of SciPy through its light, which may neither fall below zero
     beside a dark sample nor lose its slope there.
@@ -69,7 +69,7 @@ def test_star_between_diameters():
     diameters = np.array([0.0, 0.1, 0.25, 0.5])
 
     def leak(size):
-        return 1e-30 + 3e-4 * size**4
+        return 1e-30 + 3e-4 * size**6
 
     lit = leak(diameters)
     dark = np.array(
@@ -122,7 +122,7 @@ def test_a_rounding_beside_an_offset_cuts_nothing(table_2d):
     assert np.any(np.isfinite(points.window(3.1, 0.0)))
 
 
-@pytest.mark.parametrize("sample", [-1e-10, np.nan, 1e-310])
+@pytest.mark.parametrize("sample", [-1e-10, np.nan, np.inf, 1e-310])
 def test_refuse_light_that_is_no_number(tmp_path, sample):
     """Fails if a star with a bad sample is read, or the error does not say which file.
 
@@ -136,6 +136,13 @@ def test_refuse_light_that_is_no_number(tmp_path, sample):
 
 
 POINTS, STARS, SKY = "offaxis_psfs", "stellar_intensity", "sky_transmission"
+# Fine enough at LAMBDA, 500 nm, and at the red edge, and too coarse for the blue one.
+COARSE = {
+    "PIXSCALE": 0.45,
+    "MINLAM": (400.0, "nm"),
+    "MAXLAM": (600.0, "nm"),
+    "N_LAM": 5,
+}
 
 
 @pytest.mark.parametrize(
@@ -147,10 +154,11 @@ POINTS, STARS, SKY = "offaxis_psfs", "stellar_intensity", "sky_transmission"
         ({STARS: {"MINLAM": None}}, r"matching \(MINLAM, MAXLAM\)"),
         ({POINTS: {"MINLAM": None, "MAXLAM": None}}, r"matching \(MINLAM, MAXLAM\)"),
         ({STARS: {"MINLAM": (480.0, "nm")}}, r"matching \(MINLAM, MAXLAM\)"),
+        ({STARS: {"MAXLAM": (520.0, "nm")}}, r"matching \(MINLAM, MAXLAM\)"),
         ({POINTS: {"PUPIL_ID": "A"}, SKY: {"PUPIL_ID": "B"}}, "different PUPIL_ID"),
         ({POINTS: {"SAMPKIND": "integral"}}, "SAMPKIND=point"),
         ({STARS: {"SAMPKIND": "mean"}}, "SAMPKIND=point"),
-        ({name: {"PIXSCALE": 0.6} for name in (POINTS, STARS, SKY)}, "undersamples"),
+        ({name: COARSE for name in (POINTS, STARS, SKY)}, "undersamples"),
     ],
 )
 def test_refuse_files_that_do_not_fit(tmp_path, cards, reason):

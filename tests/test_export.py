@@ -14,7 +14,13 @@ from optixstuff.toy_optics import ToyCoronagraph
 from synthetic_yip import write_synthetic_yip
 
 from yippy import open_yip
-from yippy.export import _inner_working_angle, _measure, export_ayo_csv, export_exosims
+from yippy.export import (
+    _contrast,
+    _inner_working_angle,
+    _measure,
+    export_ayo_csv,
+    export_exosims,
+)
 from yippy.table import TableOptics
 
 CURVES = ("core_thruput", "core_area", "raw_contrast", "core_mean_intensity")
@@ -74,7 +80,9 @@ def test_the_files_hold_the_closed_form(optic, synthetic_2d, tmp_path):
     circles. The working angle is read between the separations of the files, 0.5
     lambda/D apart.
     """
-    system = export_exosims(optic, output_dir=tmp_path)["starlightSuppressionSystems"]
+    specs = export_exosims(optic, output_dir=tmp_path)
+    system = specs["starlightSuppressionSystems"]
+    assert specs["obscurFac"] == 0.0, "the whole disk of this pupil is open"
     separations = fits.getdata(tmp_path / "core_thruput.fits")[:, 0]
     *curves, sky = _closed_form(synthetic_2d, separations)
     for curve, expected in zip(CURVES, curves, strict=True):
@@ -108,11 +116,16 @@ def test_the_files_of_a_public_package(shipped_table, tmp_path):
 
 def test_arcsec_converts_separation_area_and_pitch(optic, tmp_path):
     """Fails if angles are only relabelled or the area misses the square."""
-    for units in ("LAMBDA/D", "arcsec"):
+    systems = [
         export_exosims(
             optic, units, separations_lod=[1.0, 3.0], output_dir=tmp_path / units[0]
-        )
+        )["starlightSuppressionSystems"][0]
+        for units in ("LAMBDA/D", "arcsec")
+    ]
     scale = lambda_d_to_arcsec(1, 500, 6)
+    for angle in ("IWA", "core_platescale"):
+        lod, arcsec = (system[angle] for system in systems)
+        np.testing.assert_allclose(arcsec, lod * scale, rtol=1e-12)
     for curve in (*CURVES, "occ_trans"):
         lod, arcsec = (
             fits.getdata(tmp_path / units / f"{curve}.fits") for units in ("L", "a")
@@ -144,6 +157,9 @@ def test_any_optic_with_images_can_be_exported(tmp_path):
     weights = IdealCircle(0.7).weights_on(frame, fine, (3.0 * lod, 0.0))
     held = np.sum(np.asarray(weights) * np.asarray(image.data).reshape(fine.shape))
     np.testing.assert_allclose(_column(tmp_path, "core_thruput"), held, rtol=3e-3)
+    header = fits.getheader(tmp_path / "core_thruput.fits")
+    micrometers = header["LAMBDA"], header["DELTALAM"]
+    np.testing.assert_allclose(micrometers, [0.5, 0.002], rtol=1e-12)
 
 
 def test_a_dark_star_is_refused_before_writing(tmp_path):
@@ -206,7 +222,12 @@ def test_an_unknown_edge_costs_the_circles_that_reach_it(tmp_path):
 
 
 def test_ayo_columns_and_the_contrast_floor(optic, synthetic_2d, tmp_path):
-    """Fails if the floor is applied without being asked for, or the columns move."""
+    """Fails if the floor is applied without being asked for, or the columns move.
+
+    Where no light of a planet arrives the contrast is as bad as can be, and not zero.
+    """
+    curves = {"throughput": np.array([0.0, 0.5]), "leakage": np.full(2, 1e-10)}
+    np.testing.assert_array_equal(_contrast(curves), [1e20, 2e-10])
     with pytest.raises(ValueError, match="ppf"):
         export_ayo_csv(optic, tmp_path / "zero.csv", 0.0)
     plain, floored = (

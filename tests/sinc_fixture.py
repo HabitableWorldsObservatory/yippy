@@ -68,8 +68,12 @@ def write_delivery(root, *, full=False, npix=4):
     with (root / "training.csv").open("w", newline="") as stream:
         writer = csv.writer(stream)
         writer.writerow(["index", "ix", "iy", "x_lod", "y_lod"])
-        for index, (k, q) in enumerate(zip(indices, offsets, strict=True)):
-            writer.writerow([index, *k, *q])
+        rows = [
+            [index, *k, *q]
+            for index, (k, q) in enumerate(zip(indices, offsets, strict=True))
+        ]
+        # The index names the image of a row, whatever the order of the list.
+        writer.writerows([rows[1], rows[0], *rows[2:]])
     signed = np.array([[-0.38, 0.38], [0.38, -0.38], [-0.38, -0.38]])
     fits.writeto(root / "mirror.fits", images(signed))
     (root / "mirror.json").write_text('{"status":"pass"}')

@@ -211,15 +211,17 @@ def test_star_beside_the_axis(optic):
 def test_star_without_a_delivered_image(optic):
     """Fails if a star beyond the diameters is read from the images beside the axis.
 
-    Far from the axis it is seven points. When its disk reaches the axis nothing is
-    known of the image, however far from the star, also where the seven points
-    themselves are beyond the first offset. A disk across the edge of the table has the
-    marks of a source without a place.
+    Far from the axis it is seven points. When its disk reaches the first offset, 0.156
+    from the axis, nothing is known of the image, however far from the star, also where
+    the seven points themselves are beyond it. A disk across the edge of the table has
+    the marks of a source without a place. A diameter below zero is refused.
     """
     grid = PixelGrid.regular((8, 8), 0.5 * LOD, "arcsec")
-    for at, diameter in ((0.0, 1.5), (0.5, 1.1), (0.2, 1.5)):
+    for at, diameter in ((0.0, 1.5), (0.5, 1.1), (0.2, 1.5), (0.8, 1.5)):
         unknown = optic.columns([at * LOD, 0.0], diameter * LOD, NODE, grid)
         assert np.all(is_unknown(unknown.status)) and not np.any(unknown.data)
+    with pytest.raises(RuntimeError, match="nonnegative diameter"):
+        jax.block_until_ready(optic.columns([0.0, 0.0], -0.1, NODE, grid).data)
     edge = np.array([7.1 * LOD, 0.0]), 2.0 * LOD
     beyond = optic.columns(*edge, NODE, grid)
     np.testing.assert_array_equal(beyond.status, optic.mark_source(False, *edge, grid))
@@ -243,19 +245,24 @@ def test_marks_where_an_image_ends(tmp_path, optic):
     """Fails if a sample that the moved image does not reach passes for a dark one.
 
     A table along +x is moved by 8 lambda/D for a source at (0, 8), and its stamp ends
-    at 10, so nothing is known 2 beyond the source toward -x and +y stays empty. On the
-    stamp of a delivered offset nothing ends. Without an image on the axis, a point
-    nearer than the first offset is unknown.
+    at 10, so nothing is known from 2 below the axis on, nor from 2 right of it, and
+    from 2 above it for a source at (0, -8). The detector is displaced by (1, 0.5), and
+    the ends move with the image. On the stamp of a delivered offset nothing ends.
+    Without an image on the axis, a point nearer than the first offset is unknown.
     """
     grid = PixelGrid.regular((30, 30), 0.5 * LOD, "arcsec")
     x, y = (np.asarray(axis) / LOD for axis in grid.coordinates())
-    image = optic.columns([0.0, 8 * LOD], None, NODE, grid)
-    cut = np.asarray(image.status) & SOURCE_LEFT_OUT != 0
-    np.testing.assert_array_equal(cut, (y < -1.5) | (x > 1.5))
-    truth = cf.images(x, y)(0.0, 8.0) / LOD**2
-    assert np.max(np.abs(image.data - truth)[~cut]) < 0.01 * truth.max()
-    near = np.hypot(x, y - 8) <= 4
-    np.testing.assert_array_equal(is_unknown(image.status), cut & near)
+    pose = Pose(LOD * np.array([1.0, 0.5]))
+    u, v = x - 1.0, y - 0.5
+    for side in (1, -1):
+        image = optic.columns([0.0, 8 * side * LOD], None, NODE, grid, pose=pose)
+        cut = np.asarray(image.status) & SOURCE_LEFT_OUT != 0
+        np.testing.assert_array_equal(cut, (v * side < -1.5) | (u > 1.5))
+        truth = cf.images(u, v)(0.0, 8.0 * side) / LOD**2
+        peak = cf.images(0.0, 8.0)(0.0, 8.0) / LOD**2
+        assert np.max(np.abs(image.data - truth)[~cut]) < 0.01 * peak
+        near = np.hypot(u, v - 8 * side) <= 4
+        np.testing.assert_array_equal(is_unknown(image.status), cut & near)
     assert not np.any(optic.columns([8 * LOD, 0.0], None, NODE, grid).status)
 
     table = cf.write_closed_form(tmp_path / "yip", (0.8, 1.6, 3.0, 5.0))
@@ -290,12 +297,18 @@ def test_even_sky_is_the_delivered_map(tmp_path, kind):
 
 
 def test_even_sky_on_a_map_that_is_not_square():
-    """Fails if the corners of a map, which no whole circle reaches, stop the reader."""
+    """Fails if the corners of a map, which no whole circle reaches, stop the reader.
+
+    A noise of one percent must not grow there.
+    """
     grid = PixelGrid.focal(80, 0.25, cf.FRAME)
     grid = replace(grid, shape=(64, 80), center_x=40.5, center_y=31.5)
     level = cf.transmission(np.asarray(grid.radius()))
     sky = Image(level, grid, (), Measure.intensive(), "transmission")
     np.testing.assert_allclose(average_sky(sky, "1d").data, level, rtol=0, atol=2e-3)
+    noise = 0.01 * np.random.default_rng(0).normal(size=level.shape)
+    noisy = average_sky(replace(sky, data=level + noise), "1d").data
+    np.testing.assert_allclose(noisy, level, rtol=0, atol=0.02)
 
 
 def test_one_wavelength_and_scaling(table_1d, tmp_path):
@@ -365,26 +378,33 @@ def test_one_wavelength_and_scaling(table_1d, tmp_path):
 def test_average_in_another_band(tmp_path, optic):
     """Fails if a band average is refused outside its own band or placed off center.
 
-    The table averages 450 to 550 nm. In a band centered on 660 nm the source and the
-    samples scale by 1.32, and the cutoff with the blue edge of the average. Optics that
-    are moved to a band hold the arrays that they came from, and give the same images as
-    optics that are made for it, marks included: some samples lie where images end.
+    The table averages 460 to 570 nm, and its lambda/D is that of LAMBDA, 500 nm, and
+    not of the center at 515 nm. In a band centered on 660 nm the source and the samples
+    scale by 660 / 515, and the cutoff with the blue edge of the average. The images are
+    right to 1 percent between the samples. A band 1.3 times as wide is refused.
+    Optics that are moved to a band hold the arrays that they came from, and give the
+    same images as optics that are made for it, marks included.
     """
-    table = cf.write_closed_form(tmp_path / "yip", band_nm=(450.0, 550.0))
+    table = cf.write_closed_form(tmp_path / "yip", band_nm=(460.0, 570.0))
     own, moved = TableOptics(table), TableOptics(table, band=Band(600.0, 720.0))
     grid = PixelGrid.regular((12, 12), LOD / 2, "arcsec")
-    wide = PixelGrid.regular((12, 12), 1.32 * LOD / 2, "arcsec")
-    at = LOD * np.array([2.0, 1.0])
-    here = own.columns(at, None, [470.0, 530.0], grid)
-    there = moved.columns(1.32 * at, None, [610.0, 700.0], wide)
+    scale = 660 / 515
+    wide = PixelGrid.regular((12, 12), scale * LOD / 2, "arcsec")
+    at = np.array([2.038, 0.0])
+    here = own.columns(LOD * at, None, [470.0, 530.0], grid)
+    there = moved.columns(scale * LOD * at, None, [610.0, 700.0], wide)
     assert here.axes == there.axes == ()
+    truth = cf.images(*(np.asarray(axis) / LOD for axis in grid.coordinates()))(*at)
     np.testing.assert_allclose(
-        there.data * 1.32**2, here.data, rtol=0, atol=ulps(256, here.data.max())
+        here.data * LOD**2, truth, rtol=0, atol=0.01 * truth.max()
     )
-    assert here.cutoff == pytest.approx(1 / (0.9 * LOD))
-    assert there.cutoff == pytest.approx(1 / (1.32 * 0.9 * LOD))
+    np.testing.assert_allclose(
+        there.data * scale**2, here.data, rtol=0, atol=ulps(256, here.data.max())
+    )
+    assert here.cutoff == own.lattice(grid).cutoff == pytest.approx(1 / (0.92 * LOD))
+    assert there.cutoff == pytest.approx(1 / (scale * 0.92 * LOD))
     with pytest.raises(ValueError, match="fractional width"):
-        TableOptics(table, band=Band(500.0, 800.0))
+        TableOptics(table, band=Band(430.0, 570.0))
     shared = own.with_band(Band(600.0, 720.0))
     assert shared._own is own._own and shared.band == moved.band
     wide = PixelGrid.regular((12, 12), 1.32 * 1.9 * LOD, "arcsec")
@@ -423,7 +443,8 @@ def test_own_lattice_adds_up_its_points(tmp_path, monkeypatch, kind):
     into all quadrants or, for a full table, taken from their own side. On a wider grid
     the marks must be those of the sum, also without an image on the axis, where the
     points inside the first offset have no place. The render keeps the ringing below
-    zero that a single point clips, up to 4e-5 of the peak with all points lit.
+    zero that a single point clips, up to 4e-5 of the peak with all points lit. The
+    stamps are 12 lambda/D wide, and the light of a point counts within a quarter of it.
     """
     radii, mask = (0.9, 1.4, 2.0, 3.0, 5.0), 6
     offsets = radii if kind == "line" else cf.rings(radii)
@@ -436,6 +457,7 @@ def test_own_lattice_adds_up_its_points(tmp_path, monkeypatch, kind):
     monkeypatch.setattr("yippy.table.DEFAULT_MAX_BYTES", 1)
     one_by_one = TableOptics(table)
     assert one_by_one._own is None
+    assert at_once.support.radius_arcsec == pytest.approx(3 * LOD)
     grid = PixelGrid.regular((11, 13), 0.9 * LOD, "arcsec", center=(3.0, 2.0))
     points, pose = at_once.lattice(grid).grid, Pose([0.3 * LOD, 0.0])
     light = jnp.asarray(np.random.default_rng(0).random((1, *points.shape)))

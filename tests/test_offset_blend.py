@@ -101,10 +101,10 @@ def test_mask_that_differs_between_directions(tmp_path, mask, angles, places, er
 def test_delivered_offset_is_exact(tmp_path, sparse, kind):
     """Fails if a delivered offset does not give its image, or has no slope there.
 
-    The image is equal to the last bit, mirrored where the source is unless the table
-    is full, which has its own image there. A fit passes through every ring and every
-    angle, so the weights and the image must have a slope on them, the one beside them
-    on one side, and up to them. The axes of a quadrant are angles too.
+    The image is equal to the last bit, mirrored in x and in y where the source is
+    unless the table is full, which has its own images there. A fit passes through every
+    ring and every angle, so the weights and the image must have a slope on them, the
+    one beside them on one side, and up to them. The axes of a quadrant are angles too.
     """
     table, at = sparse, (1.602, 0.0)
     if kind != "axis":
@@ -119,11 +119,16 @@ def test_delivered_offset_is_exact(tmp_path, sparse, kind):
 
     def stored(x, y):
         index = int(np.argmin(np.hypot(*(np.asarray(offsets) - (x, y)).T)))
-        return points.images[index] / table.grid.pixel_area
+        return np.asarray(offsets)[index], points.images[index] / table.grid.pixel_area
 
-    opposite = stored(-at[0], at[1]) if kind == "full" else stored(*at)[:, ::-1]
-    np.testing.assert_array_equal(_read(table, at), stored(*at))
-    np.testing.assert_array_equal(_read(table, (-at[0], at[1])), opposite)
+    _, image = stored(*at)
+    np.testing.assert_array_equal(_read(table, at), image)
+    for u, v in ((-1, 1), (1, -1)):
+        there, turned = (u * at[0], v * at[1]), image[::v, ::u]
+        if kind == "full":
+            there, turned = stored(*there)
+        if kind != "axis" or v > 0:  # a source on the axis is on neither side of it
+            np.testing.assert_array_equal(_read(table, there), turned)
 
     @eqx.filter_jit
     def slope(radius, angle, argnum):
@@ -192,7 +197,8 @@ def test_curve_without_a_sky_map():
     Without a map the light follows a monotone cubic through the totals. A gap whose
     outer source is within 2 lambda/D of the end of the stamp has its light cut, so its
     images are mixed in proportion to the distance. In a square lattice the light is
-    linear in the angle along each ring, here at 45 degrees from 0.1 to 0.3.
+    linear in the angle along each ring, here at 45 degrees from 0.1 to 0.3. Offsets a
+    thousandth of a lambda/D apart are two.
     """
     levels = np.array([0.0, 0.1, 0.5, 0.7, 0.1])
     light = _light(levels)
@@ -201,6 +207,8 @@ def test_curve_without_a_sky_map():
     rise = [light(radius) for radius in np.linspace(1, 4, 25)]
     assert np.all(np.diff(rise) > 0) and light(3.0) > 0.6
     assert light(4.75) == _same(0.4)
+    close = _light(levels[:3], (0.0, 1.0, 1.001))
+    assert close(1.0) == _same(0.1) and close(1.001) == _same(0.5)
     corners = [(0.0, 0.0), (0.0, 1.0), (1.0, 0.0), (1.0, 1.0)]
     lattice = _light([0.0, 0.3, 0.1, 0.4], corners)
     assert lattice(1.0, np.pi / 4) == _same(0.2)
