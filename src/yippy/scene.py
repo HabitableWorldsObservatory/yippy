@@ -15,9 +15,8 @@ from scipy.fft import next_fast_len
 from ._jax_funcs import (
     _FRACTION_TOL,
     _whole_pixel_shift,
-    blend_pad,
     read_plan,
-    shift_frequencies,
+    shift_images,
 )
 from ._layout import LayoutKind
 from .logger import logger
@@ -58,8 +57,7 @@ class _BlendPlan:
         terms, per_term = self.source.shape
         table = terms * self.n_fft * (self.n_fft // 2 + 1) * 2 * itemsize
         entries = terms * per_term * (4 + itemsize + 4 + 8)
-        padded = npix + 2 * blend_pad(npix)
-        build = _PRESHIFT_CHUNK * padded * padded * itemsize * 4
+        build = _PRESHIFT_CHUNK * npix * npix * itemsize * 4
         render = 4 * len(self.flips) * self.n_fft * self.n_fft * itemsize
         return table + entries + max(build + table, render)
 
@@ -160,16 +158,8 @@ def _blend_plan(points, grid, lit):
 @eqx.filter_jit
 def _preshift(images, frac_yx, n_fft):
     """Translate images by their sub-pixel remainder; return their rfft2."""
-    n = images.shape[-1]
-    n_pad = blend_pad(n)
-    kx, ky = shift_frequencies(n, images.dtype)
-    spec = jnp.fft.rfft2(jnp.pad(images, ((0, 0), (n_pad, n_pad), (n_pad, n_pad))))
-    phase = frac_yx[:, 1, None, None] * kx[None, None, :]
-    phase = phase + frac_yx[:, 0, None, None] * ky[None, :, None]
-    spec = spec * jnp.exp(-2j * jnp.pi * phase)
-    shifted = jnp.fft.irfft2(spec, s=(n + 2 * n_pad, n + 2 * n_pad))
-    window = shifted[:, n_pad : n_pad + n, n_pad : n_pad + n]
-    return jnp.fft.rfft2(window, s=(n_fft, n_fft))
+    moved = shift_images(images, frac_yx[:, 1], frac_yx[:, 0])
+    return jnp.fft.rfft2(moved, s=(n_fft, n_fft))
 
 
 class BlendSceneOperator(eqx.Module):

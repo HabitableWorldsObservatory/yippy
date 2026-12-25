@@ -14,6 +14,7 @@ from scipy.interpolate import PchipInterpolator
 from synthetic_yip import write_synthetic_yip
 
 from yippy import open_yip
+from yippy._jax_funcs import shift_images
 from yippy._layout import complete_layout
 from yippy._points import PointImages
 from yippy._stars import StarImages
@@ -24,6 +25,37 @@ def _table(path, **options):
     """Write a small package and return its images."""
     options = {"npix": 12, "max_offset_lod": 2.0} | options
     return open_yip(write_synthetic_yip(path, **options).path).prepare()
+
+
+def test_a_moved_image_follows_its_formula():
+    """Fails if light that is cut at an edge comes back, or a shift has a wrong slope.
+
+    One lit sample in a corner becomes a sinc along each axis, over the whole image. A
+    Gaussian of 2.5 pixels holds 4e-14 of its peak at the highest sampled frequency, so
+    it moves as its formula does, and so do its slopes, which a fit of a place takes.
+    """
+    y, x = np.mgrid[:48, :44].astype(float)
+    move, width = np.array([2.3, -1.4]), 2.5
+
+    def gaussian(at):
+        square = (x - 20 - at[0]) ** 2 + (y - 23 - at[1]) ** 2
+        return np.exp(-square / (2 * width**2))
+
+    images = np.stack([np.zeros(x.shape), gaussian([0, 0])])
+    images[0, 0, -1] = 1.0
+
+    @jax.jit
+    def shifted(at):
+        return shift_images(images, *jnp.broadcast_to(at[:, None], (2, 2)))
+
+    corner, moved = shifted(move)
+    sinc = np.sinc(x - 43 - move[0]) * np.sinc(y - move[1])
+    np.testing.assert_allclose(corner, sinc, rtol=0, atol=ulps(8, 1.0))
+    np.testing.assert_allclose(moved, gaussian(move), rtol=0, atol=1e-12)
+    away = np.stack([x - 20 - move[0], y - 23 - move[1]], axis=-1) / width**2
+    slopes = jax.jacfwd(shifted)(move)[1]
+    due = away * gaussian(move)[..., None]
+    np.testing.assert_allclose(slopes, due, rtol=0, atol=1e-12)
 
 
 def test_star_between_diameters():

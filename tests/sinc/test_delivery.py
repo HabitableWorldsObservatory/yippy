@@ -668,10 +668,12 @@ def test_delivery_blend_angular_wrap_with_float32_offsets(tmp_path):
 
     The reference uses the stored binary32 samples and offsets widened before
     arithmetic. For pitch p = float32(0.38), the bracketing rings have radii
-    p and sqrt(2)*p. In each ring the angular span is pi/2. A direct 16-by-16
-    DFT at pixel (y=1, x=0) gives the shifted values for the two windows that
-    cover it, centered originally at (-p, 0) and (-p, p). Allow 128 roundings
-    at the reference pixel scale for four windows and their length-16 FFTs.
+    p and sqrt(2)*p. In each ring the angular span is pi/2. Two windows cover
+    pixel (y=1, x=0), centered originally at (-p, 0) and (-p, p). The moved value
+    of each is the sum of its 16 samples times a sinc for each axis, taken in 40
+    digits. A periodic transform of 16 points falls 0.63 percent below it and one
+    of 64 points 3e-4, and from 256 points on they agree to 5e-6. Allow 128
+    roundings at the reference pixel scale.
     """
     manifest = write_delivery(tmp_path, full=True)
     offsets = tmp_path / "offsets.fits"
@@ -683,6 +685,6 @@ def test_delivery_blend_angular_wrap_with_float32_offsets(tmp_path):
     _, backend, _ = route_interpolation(tmp_path, "blend")
     read = backend.create_psf_with_info(-0.443123456789, -1.678123456789e-9)
     assert read.accepted and read.intensity.dtype == np.float64
-    pixel = 0.020147278108169266 * 0.25**2
+    pixel = 0.0202748987389540427 * 0.25**2
     atol = float(ulps(128, pixel))
     np.testing.assert_allclose(read.intensity[1, 0], pixel, rtol=0, atol=atol)

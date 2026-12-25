@@ -33,24 +33,30 @@ def clamp_to_radius(x, y, radius):
     return x * scale, y * scale
 
 
-def blend_pad(n_pixels):
-    """Zero padding per side to limit periodic ringing in fractional shifts.
+def shift_images(images, shift_x, shift_y):
+    """Move images by any number of pixels, on the grid that they are on.
 
-    The translated window mask excludes every periodic copy of an integer
-    shift. For a fractional shift, the Fourier interpolation tails of those
-    copies reach inside the window. In 256-pixel EAC1 reads with a bright
-    truncated wing, reducing the pad from 384 to 372 changed a pixel by
-    3.78e-5 of the read peak. Every smaller even FFT size with prime factors
-    2, 3 and 5 also exceeded 1e-6 of the peak relative to the 384-pixel pad.
+    An image is band-limited and zero beyond its samples, so its value at any place is
+    the sum of its samples times a sinc for each axis: two products of matrices. A
+    Fourier transform does the same only in the limit of endless padding, because light
+    that is cut at the edge comes back around it.
 
     Args:
-        n_pixels: Number of pixels along one axis of the PSF.
+        images: Images, shape (K, H, W).
+        shift_x: Shift of each along x, in pixels, shape (K,).
+        shift_y: The same along y.
 
     Returns:
-        Pixels per side, rounded up. Symmetric padding preserves the parity
-        of the stored length.
+        The moved images, shape (K, H, W).
     """
-    return (3 * n_pixels + 1) // 2
+
+    def along(size, shift):
+        at = jnp.arange(size, dtype=shift.dtype)
+        return jnp.sinc(at[:, None] - at - shift[:, None, None])
+
+    height, width = images.shape[1:]
+    across = along(width, shift_x).swapaxes(1, 2)
+    return along(height, shift_y) @ images @ across
 
 
 # Shifts within this many pixels of a half-pixel boundary round up to the next
@@ -68,32 +74,23 @@ def _whole_pixel_shift(shift):
     return (shift + 0.5 + _FRACTION_TOL) // 1
 
 
-def _blend_windows(spec, weights, shift_x, shift_y, n_pad, shape):
+def _blend_windows(planes, weights, shift_x, shift_y):
     """Weighted sum of shifted neighbors, each zero outside its stored window.
 
     A stored PSF carries no data beyond its array, so each translated neighbor
     contributes only inside its stored window moved by the whole-pixel part of
-    its shift. Each neighbor is inverse transformed on its own: summing the
-    spectra first would leave the Fourier ringing of every truncated PSF in
-    pixels its window does not reach.
+    its shift. Beyond it a shifted neighbor holds only the ringing of its cut edge.
 
     Args:
-        spec: Shifted neighbor spectra [K, H_pad, W_pad // 2 + 1], FFT along y
-            and real FFT along x.
+        planes: Shifted neighbors [K, H, W].
         weights: Blend weight of each neighbor [K].
         shift_x: Shift of each neighbor along x, in pixels [K].
         shift_y: Shift of each neighbor along y, in pixels [K].
-        n_pad: Zero padding added to each side of both axes, in pixels.
-        shape: Detector shape (H, W) of one stored PSF.
 
     Returns:
         The blended image on the stored PSF grid, shape (H, W).
     """
-    h, w = shape
-    w_pad = w + 2 * n_pad
-    # Rows are cut before the x transform: each row's inverse is independent.
-    planes = jnp.fft.ifft(spec, axis=1)[:, n_pad : n_pad + h, :]
-    planes = jnp.fft.irfft(planes, n=w_pad, axis=2)[:, :, n_pad : n_pad + w]
+    h, w = planes.shape[1:]
     rows = (
         jnp.arange(h, dtype=shift_y.dtype)[None, :, None]
         - _whole_pixel_shift(shift_y)[:, None, None]
@@ -140,17 +137,10 @@ def read_plan(x, y, step, offsets, layout, blend):
     angle = jnp.arctan2(at_y, jnp.where(radius == 0, like(1, at_x), at_x))
     inds, weights = blend(radius, angle)
 
-    # Mix in the first quadrant, then reflect the finished image. Reflecting before a
-    # fractional FFT shift can disagree at the Nyquist boundary.
+    # Mix in the first quadrant: the finished image is reflected.
     shift_x = (x - offsets[inds, 0]) / step
     shift_y = (y - offsets[inds, 1]) / step
     return inds, weights, shift_x, shift_y
-
-
-def shift_frequencies(n_pixels, dtype=None):
-    """Frequencies along x and y of a padded image of ``n_pixels`` on each side."""
-    n_fft = n_pixels + 2 * blend_pad(n_pixels)
-    return jnp.fft.rfftfreq(n_fft, dtype=dtype), jnp.fft.fftfreq(n_fft, dtype=dtype)
 
 
 def synthesize_psf(x, y, step, images, offsets, layout, blend):
@@ -178,17 +168,8 @@ def synthesize_psf(x, y, step, images, offsets, layout, blend):
         non-negative.
     """
     inds, weights, shift_x, shift_y = read_plan(x, y, step, offsets, layout, blend)
-    # Gather before widening so only the shifted windows enter the FFT.
-    neighbors = like(images[inds], weights)
-    n_pad = blend_pad(images.shape[-1])
-    neighbors = jnp.pad(neighbors, ((0, 0), (n_pad, n_pad), (n_pad, n_pad)))
-    kx, ky = shift_frequencies(images.shape[-1], weights.dtype)
-    spec = jnp.fft.rfft(neighbors, axis=2)
-    spec = spec * jnp.exp(-2j * jnp.pi * shift_x[:, None, None] * kx[None, None, :])
-    spec = jnp.fft.fft(spec, axis=1)
-    spec = spec * jnp.exp(-2j * jnp.pi * shift_y[:, None, None] * ky[None, :, None])
-
-    psf = _blend_windows(spec, weights, shift_x, shift_y, n_pad, images.shape[-2:])
+    planes = shift_images(like(images[inds], weights), shift_x, shift_y)
+    psf = _blend_windows(planes, weights, shift_x, shift_y)
     if layout != LayoutKind.FULL:
         psf = lax.cond(x < 0, lambda p: jnp.flip(p, axis=1), lambda p: p, psf)
         psf = lax.cond(y < 0, lambda p: jnp.flip(p, axis=0), lambda p: p, psf)
