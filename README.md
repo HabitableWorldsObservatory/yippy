@@ -147,6 +147,10 @@ What its readings are worth, from coronagraphs with a closed form:
   and the Lyot stop.
 - **A star beside the axis** is read from the images of centered stars. In two public
   packages its mean leak is 1.5 to 3.3 times that of the images at the first offsets.
+- **A point nearer than 0.3 lambda/D to the axis** is bright in `eac1_aavc_2d` only at the
+  edge of its image, 35 lambda/D out. Read between the samples, that light rings by up
+  to 1e-8 per square lambda/D in the dark zone, where the file has 1e-12 to 1e-9. A
+  star is read from the images of stars, which do not ring.
 - **An even sky** is the delivered map. The part of it that changes sign through the
   center scatters by 3 percent in the public packages, in patches of one lambda/D, as
   an average over about 1000 random skies would. That is an inference, and no header
