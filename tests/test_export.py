@@ -178,7 +178,7 @@ def test_an_unknown_edge_costs_the_circles_that_reach_it(tmp_path):
     np.testing.assert_array_equal(separations, np.arange(0.125, 3.0, 0.25))
 
     # A pixel outside the circle can still enter the interpolation stencil.
-    # Its unknown value cannot change either exported integral.
+    # One that is no number does not spoil either exported integral.
     class MissingPixel(ToyCoronagraph):
         fill: float = 0.0
 
