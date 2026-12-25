@@ -35,7 +35,7 @@ from .sampling import density_image
 from .scene import BlendSceneOperator
 
 _MAX_READS = 4096
-"""Most images of single points that ``apply`` adds up: about 5 minutes on one core."""
+"""Most images of single points that ``apply`` adds up: about a minute on one core."""
 
 _WIDEST_PITCH = 0.375
 """Widest step of the native points, in shortest waves, that makes a lattice."""
@@ -386,7 +386,7 @@ class TableOptics(AbstractOptics):
         On the optic's own lattice, one image for all nodes is rendered at once, with
         the light of the nodes added first. It keeps the small negative ringing that
         ``columns`` clips at zero. Light on any other points, or an image that is scaled
-        at each node, is added up point by point, at about 0.08 s for each point and
+        at each node, is added up point by point, at about 0.01 s for each point and
         node, and more than 4096 of them are refused.
         """
         nodes = self._check_nodes(nodes_nm, grid, wavefront)
