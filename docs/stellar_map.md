@@ -49,7 +49,8 @@ sampled about twice as finely as it needs to be.
 ## How yippy reads the map
 
 Use a package whose diameter samples bracket your star in lambda/D. Between two
-diameters the light of a pixel follows a cubic spline through its logarithm, or a
+diameters the light of a pixel follows a cubic spline through its logarithm over the
+logarithm of the diameter, which holds a leak that grows as a power of the diameter, or a
 monotone cubic where a sample is zero. `TableOptics` marks a star that it has no image
 for, also one far from the axis whose equal centered star would be too large.
 
