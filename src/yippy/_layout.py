@@ -1,5 +1,6 @@
 """Where the delivered images of points lie, and how a quadrant is completed."""
 
+import warnings
 from enum import StrEnum
 
 import numpy as np
@@ -71,6 +72,13 @@ def complete_layout(images, offsets, grid):
         if x[-1] <= 0:
             offsets = -offsets
             images = images[:, :, ::-1]
+        elif x[0] < 0:
+            warnings.warn(
+                "the sources lie along x on both sides of the axis: only those at x >= "
+                "0 are read, mirrored for x < 0, and the other images are left out",
+                UserWarning,
+                stacklevel=4,
+            )
         layout = LayoutKind.RADIAL
     elif np.min(offsets) >= 0:
         layout = LayoutKind.QUARTER

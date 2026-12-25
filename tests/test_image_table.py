@@ -66,6 +66,14 @@ def test_star_between_diameters():
         np.testing.assert_allclose(at, beside, rtol=1e-3, atol=1e-3)
 
 
+def test_a_line_on_both_sides_of_the_axis_says_what_it_leaves_out():
+    """Fails if images that were delivered at x < 0 are dropped without a word."""
+    images = np.ones((3, 8, 8))
+    line = np.array([[-1.0, 0.0], [0.0, 0.0], [1.0, 0.0]])
+    with pytest.warns(UserWarning, match="left out"):
+        PointImages(images, line, PixelGrid.focal(8, 0.25, cf.FRAME))
+
+
 def test_a_rounding_beside_an_offset_cuts_nothing(table_2d):
     """Fails if an image with a share of 1e-15 ends the light of its neighbor.
 
