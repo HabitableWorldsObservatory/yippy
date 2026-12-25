@@ -81,7 +81,7 @@ the table is marked as unknown: two cells inside the table are the boundary.
   spline, 10 with the Keys cubic and 16 with linear.
 - On a field that is band-limited at the table pitch the spline errs by about 0.05
   percent of a pixel in the dark hole at the median, and 0.3 at the 95th percentile. At
-  a hard edge it overshoots by up to 8 percent of the step.
+  a straight hard edge it overshoots by up to 11 percent of the step.
 - Within six cells of the table edge a pixel depends on the end condition of the
   spline: changing it moves a pixel by up to 13 percent 2 to 3 cells from the
   edge at a pitch of 0.125 lambda/D, and by under 0.1 percent beyond 8 cells.
