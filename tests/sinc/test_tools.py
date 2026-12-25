@@ -88,9 +88,9 @@ def build_example_delivery(root):
     (root / "mono-000").mkdir(parents=True)
     (root / "checks").mkdir()
     (root / "mirror-checks").mkdir()
-    fits.writeto(
-        root / "mono-000/offax_psf.fits", source_images(offsets), local_header()
-    )
+    images = source_images(offsets)
+    images[0, 0, 0] *= 1 + 1e-7  # on the axes, and even to its last digit only
+    fits.writeto(root / "mono-000/offax_psf.fits", images, local_header())
     fits.writeto(root / "mono-000/offax_psf_offset_list.fits", offsets)
     with (root / "starter_training.csv").open("w", newline="") as stream:
         writer = csv.writer(stream)
@@ -141,7 +141,7 @@ def test_validate_passes_documented_example(example_root):
     assert len(report.interior_residuals) == 2
     assert report.interior_worst <= ACCEPTANCE_LEVEL
     assert len(report.mirror_residuals) == 5
-    assert report.mirror_worst <= 1e-6
+    assert 0 < report.mirror_worst == max(report.axis_residuals) <= 1e-6
     assert "PASS" in report.summary()
 
 

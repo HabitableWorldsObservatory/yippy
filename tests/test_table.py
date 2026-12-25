@@ -294,12 +294,18 @@ def test_even_sky_is_the_delivered_map(tmp_path, kind):
 
 
 def test_even_sky_on_a_map_that_is_not_square():
-    """Fails if the corners of a map, which no whole circle reaches, stop the reader."""
+    """Fails if the corners of a map, which no whole circle reaches, stop the reader.
+
+    A noise of one percent must not grow there.
+    """
     grid = PixelGrid.focal(80, 0.25, cf.FRAME)
     grid = replace(grid, shape=(64, 80), center_x=40.5, center_y=31.5)
     level = cf.transmission(np.asarray(grid.radius()))
     sky = Image(level, grid, (), Measure.intensive(), "transmission")
     np.testing.assert_allclose(average_sky(sky, "1d").data, level, rtol=0, atol=2e-3)
+    noise = 0.01 * np.random.default_rng(0).normal(size=level.shape)
+    noisy = average_sky(replace(sky, data=level + noise), "1d").data
+    np.testing.assert_allclose(noisy, level, rtol=0, atol=0.02)
 
 
 def test_one_wavelength_and_scaling(table_1d):

@@ -24,7 +24,7 @@ from scipy.integrate import quad
 from scipy.special import j0, j1
 
 from yippy import open_yip, write_optics
-from yippy.from_optics import _sky_map
+from yippy.from_optics import _nodes_of, _sky_map
 from yippy.table import TableOptics
 
 pytestmark = pytest.mark.float64_only(reason="an optic works in double precision")
@@ -272,6 +272,32 @@ def test_the_sky_error_is_that_of_the_written_pixels(tmp_path):
     off = np.abs(stored - np.asarray(_ring(x, y)))[np.hypot(x, y) <= 4 * LOD].max()
     assert off > 0.01
     assert said == pytest.approx(off, rel=0.01)
+
+
+class Film(ToyCoronagraph):
+    """Passes five percent more or less light along its band."""
+
+    def columns(self, offset, diameter, nodes_nm, *rest):
+        """Return the images of the toy, times what the film passes."""
+        image = super().columns(offset, diameter, nodes_nm, *rest)
+        share = 1 + 0.05 * jnp.cos((nodes_nm - 560) / 15)
+        return replace(image, data=image.data * share[:, None, None])
+
+
+def test_a_band_with_structure_gets_enough_wavelengths():
+    """Fails if the average over a band is off by more than a tenth of the error."""
+    band, error = Band(500.0, 620.0), 0.02
+    optic = Film(band, D, 0.25)
+    grid = PixelGrid.regular((56, 56), 0.22 * LOD, "arcsec")
+    at = jnp.array([5 * LOD, 0.0])
+    ours, best = (
+        np.tensordot(weights, optic.columns(at, None, jnp.array(nodes), grid).data, 1)
+        for nodes, weights in (
+            _nodes_of(optic, band, LOD, grid, 5.0, error),
+            band.mean_rule(25),
+        )
+    )
+    assert np.max(np.abs(ours - best)) < error / 10 * np.max(best)
 
 
 def test_a_source_beyond_the_optic_is_refused(tmp_path):
