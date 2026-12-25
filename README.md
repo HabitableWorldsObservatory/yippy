@@ -182,9 +182,9 @@ reads the finished package back through `TableOptics`, and refuses if it is beyo
 the error. The errors are bounds at the places that it checked; elsewhere the reader
 was within them on the optics of the tests.
 
-A live optic is slow at this, and nothing is printed on the way: 70 offsets out to
-14 lambda/D of a vortex on 128 pupil samples took ten minutes on one core. A smaller
-`reach_lod` or a larger `error` needs fewer images.
+A live optic is slow at this, and nothing is printed on the way. Every image is a
+propagation for each wavelength, and a vortex on 128 pupil samples needs 70 images out to
+14 lambda/D. So expect minutes. A smaller `reach_lod` or a larger `error` needs fewer images.
 
 - **Layout.** An optic that looks the same mirrored left to right and top to bottom
   gets a quadrant, any other a full table. One
