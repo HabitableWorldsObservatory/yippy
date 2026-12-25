@@ -19,6 +19,8 @@ from .sampling import density_image
 # radii of a single-precision table carry rounding of about 1e-7.
 _DOMAIN_TOL = 1e-6
 
+_NO_SHARE = 1e-12  # tol: algorithm, weight that rounding gives an image beside its own
+
 
 def _hull_halfplanes(offsets, layout):
     """Half-planes ``normal . p <= distance`` of the hull of the sources.
@@ -183,14 +185,14 @@ class PointImages(eqx.Module):
 
 
 def blend_window(grid, offsets, layout, blend, x, y):
-    """Return the common bounds of the shifted stamps with nonzero weight."""
+    """Return the common bounds of the shifted stamps that hold a share of the light."""
     step = grid.step
     x, y = (jnp.asarray(v, offsets.dtype) for v in (x, y))
     _, weights, *shifts = read_plan(x, y, step, offsets, layout, blend)
     ends = np.reshape(grid.extent(), (2, 2))
     window = []
     for (low, high), at, shift in zip(ends, (x, y), shifts, strict=True):
-        moved = jnp.where(weights > 0, _whole_pixel_shift(shift), 0)
+        moved = jnp.where(weights > _NO_SHARE, _whole_pixel_shift(shift), 0)
         if layout != LayoutKind.FULL:
             moved = jnp.where(at < 0, -moved, moved)
         up, down = jnp.max(moved), jnp.min(moved)

@@ -62,6 +62,18 @@ def test_star_between_diameters():
         np.testing.assert_allclose(at, beside, rtol=1e-3, atol=1e-3)
 
 
+def test_a_rounding_beside_an_offset_cuts_nothing(table_2d):
+    """Fails if an image with a share of 1e-15 ends the light of its neighbor.
+
+    A place in arcsec comes back to lambda/D with a rounding. The delivered image is
+    then the whole answer still, and only a real step away from it has an end.
+    """
+    points = table_2d.points
+    for place in (3.0, np.nextafter(3.0, 4.0), np.nextafter(3.0, 2.0)):
+        assert np.all(np.isinf(points.window(place, 0.0)))
+    assert np.isfinite(points.window(3.1, 0.0)[1])
+
+
 @pytest.mark.parametrize("sample", [-1e-10, np.nan, 1e-310])
 def test_refuse_light_that_is_no_number(tmp_path, sample):
     """Fails if a star with a bad sample is read, or the error does not say which file.
