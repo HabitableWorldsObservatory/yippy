@@ -142,8 +142,9 @@ What its readings are worth, from coronagraphs with a closed form:
 - **One wavelength used over a band** is right for a mask whose size follows lambda/D.
   For a hard spot of fixed angular radius, 2.5 lambda/D, and 10 percent from the
   central wavelength, the light in the core is 2.1 (blue) and 0.38 (red) of the truth
-  at 2.5 lambda/D, 1.16 and 0.69 at 3, and right from 4 outward. The starlight is 1.65
-  and 0.70 of the truth.
+  at 2.5 lambda/D, 1.16 and 0.69 at 3, and right from 4 outward. The starlight
+  beyond 3 lambda/D is 0.4 to 4 (blue) and 0.5 to 0.8 (red) of the truth, by the place
+  and the Lyot stop.
 - **A star beside the axis** is read from the images of centered stars. In two public
   packages its mean leak is 1.5 to 3.3 times that of the images at the first offsets.
 - **An even sky** is the delivered map. The part of it that changes sign through the
