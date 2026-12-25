@@ -89,7 +89,10 @@ class RingedSky(ClearPupil):
     def uniform(self, light, nodes_nm, grid, wavefront=None, pose=None):
         """Return the sky with the ring."""
         even = super().uniform(light, nodes_nm, grid, wavefront, pose)
-        return replace(even, data=even.data * _ring(*grid.coordinates()))
+        x, y = grid.coordinates()
+        if pose is not None:
+            x, y = x - pose.shift_arcsec[0], y - pose.shift_arcsec[1]
+        return replace(even, data=even.data * _ring(x, y))
 
 
 def _ring(x, y):
@@ -273,8 +276,11 @@ def test_sky_round_near_its_axis_and_square_far_out_is_read():
     grid = PixelGrid.regular((65, 65), 0.25, "arcsec")
     far = 8.0
 
-    def square_far_out(places):
-        x, y = (np.asarray(axis) for axis in places.regular_axes())
+    def square_far_out(places, at=(0.0, 0.0)):
+        x, y = (
+            np.asarray(axis) + shift
+            for axis, shift in zip(places.regular_axes(), at, strict=True)
+        )
         return 0.6 - 0.2 * ((x / far) ** 8 + (y[:, None] / far) ** 8)
 
     rng = np.random.default_rng(1)

@@ -18,7 +18,7 @@ from hwoutils.conversions import lambda_d_to_arcsec
 from hwoutils.precision import require_float64
 from hwoutils.provenance import stamp_tree
 from optixstuff.grids import Frame, Image, Measure, PixelGrid
-from optixstuff.light import PIXEL_UNKNOWN, SOURCE_LEFT_OUT, SOURCE_UNKNOWN
+from optixstuff.light import PIXEL_UNKNOWN, SOURCE_LEFT_OUT, SOURCE_UNKNOWN, Pose
 from optixstuff.optics import AbstractOptics
 from optixstuff.spectral import Band
 from scipy.interpolate import CubicSpline, RectBivariateSpline
@@ -69,19 +69,25 @@ _LEFT_OUT = (
 """What the five files cannot hold."""
 
 
+@eqx.filter_jit
+def _source(optics, nodes, weights, offset, diameter, grid):
+    """Return the values and the status of one source, averaged over the band."""
+    image = optics.columns(offset, diameter, nodes, grid).weigh("node", weights)
+    return image.data, image.status
+
+
+@eqx.filter_jit
+def _even_sky(optics, nodes, weights, grid, shift):
+    """Return an even sky on a grid whose middle stands at a place of the sky."""
+    return optics.uniform(weights, nodes, grid, None, Pose(-shift))
+
+
 class _Views:
     """The images of an optic, averaged over the band, in values per pixel."""
 
     def __init__(self, optics, nodes, weights, grid):
         self.grid, self.unknown = grid, 0.0
         self._nodes, self._weights = jnp.asarray(nodes), jnp.asarray(weights)
-
-        def read(optics, nodes, weights, offset, diameter, grid):
-            image = optics.columns(offset, diameter, nodes, grid)
-            image = image.weigh("node", weights)
-            return image.data, image.status
-
-        self._read = eqx.filter_jit(read)
         self._optics = optics
         self._seen = {}
 
@@ -92,7 +98,7 @@ class _Views:
             diameter = None
             if diameter_arcsec is not None:
                 diameter = jnp.asarray(float(diameter_arcsec))
-            data, status = self._read(
+            data, status = _source(
                 self._optics,
                 self._nodes,
                 self._weights,
@@ -114,30 +120,20 @@ class _Views:
         return self._seen[key]
 
 
-def _sky(optics, nodes, weights, grid, reach_arcsec):
-    """Return the transmission of an even sky at the points of ``grid``.
+def _sky(optics, nodes, weights, grid, reach_arcsec, at=(0.0, 0.0)):
+    """Return the transmission of an even sky at the points of ``grid`` moved to ``at``.
 
     An optic that does not know it within the reach of the sources is refused. The
     margin around them, and most of all its corners, may lie beyond what it knows.
     """
-    light = jnp.asarray(weights)
-    image = optics.uniform(light, jnp.asarray(nodes), grid)
-    near = np.hypot(*(np.asarray(axis) for axis in grid.coordinates())) <= reach_arcsec
+    light, at = jnp.asarray(weights), np.asarray(at, float)
+    image = _even_sky(optics, jnp.asarray(nodes), light, grid, jnp.asarray(at))
+    x, y = (np.asarray(axis) for axis in grid.coordinates())
+    near = np.hypot(x + at[0], y + at[1]) <= reach_arcsec
     words = np.where(near, np.asarray(image.status), 0)
     if np.any(words & (PIXEL_UNKNOWN | SOURCE_UNKNOWN | SOURCE_LEFT_OUT)):
         raise ValueError("the optic does not know its sky within the reach")
     return np.asarray(image.data) / arcsec2rad**2
-
-
-def _at(x_arcsec, y_arcsec, step):
-    """Return a grid of the one point (x, y)."""
-    return PixelGrid(
-        (1, 1),
-        center_x=-float(x_arcsec) / step,
-        center_y=-float(y_arcsec) / step,
-        basis=((step, 0.0), (0.0, step)),
-        unit="arcsec",
-    )
 
 
 def _sky_map(sky_at, grid, blue, error, rng):
@@ -150,10 +146,12 @@ def _sky_map(sky_at, grid, blue, error, rng):
         The map, its error, and whether it is round.
     """
     x, y = (np.asarray(axis) for axis in grid.regular_axes())
-    step, far = grid.step, x[-1]
+    far = x[-1]
+    # One point at many places, and not many grids: a grid is part of a program.
+    one = PixelGrid.regular((1, 1), grid.step, "arcsec")
 
     def value(u, v):
-        return float(sky_at(_at(u, v, step))[0, 0])
+        return float(sky_at(one, (u, v))[0, 0])
 
     # The last two are far out, one of them the corner, where the samples of a
     # pupil can make a square of an optic that is round near its axis.
@@ -609,8 +607,8 @@ def write_optics(
 
     views = _Views(optics, nodes, weights, grid)
 
-    def sky_at(points):
-        return _sky(optics, nodes, weights, points, reach_lod * lod)
+    def sky_at(points, at=(0.0, 0.0)):
+        return _sky(optics, nodes, weights, points, reach_lod * lod, at)
 
     blue = lod * band.low_nm / center
     sky, sky_error, round_sky = _sky_map(sky_at, grid, blue, error, rng)
