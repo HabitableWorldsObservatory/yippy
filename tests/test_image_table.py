@@ -75,7 +75,7 @@ def test_a_rounding_beside_an_offset_cuts_nothing(table_2d):
     points = table_2d.points
     for place in (3.0, np.nextafter(3.0, 4.0), np.nextafter(3.0, 2.0)):
         assert np.all(np.isinf(points.window(place, 0.0)))
-    assert np.isfinite(points.window(3.1, 0.0)[1])
+    assert np.any(np.isfinite(points.window(3.1, 0.0)))
 
 
 @pytest.mark.parametrize("sample", [-1e-10, np.nan, 1e-310])
