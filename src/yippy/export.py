@@ -37,7 +37,9 @@ class _Circle:
     """The light inside a circle about any place of an image.
 
     The image has no waves finer than its cutoff, so a short read gives it at the points
-    of a rule that is even in angle and Gaussian in the radius squared.
+    of a rule that is even in angle and Gaussian in the radius squared. It takes only
+    the pixels around: a Fourier series of the whole image would ring in the dark, where
+    the image is a millionth of its bright rim.
     """
 
     def __init__(self, grid, cutoff, radius_lod, lod):
