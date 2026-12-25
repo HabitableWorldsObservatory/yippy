@@ -4,7 +4,7 @@ import hashlib
 import json
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 from threading import Lock
@@ -14,7 +14,7 @@ from weakref import finalize
 import numpy as np
 from astropy.io import fits
 
-from .datasets import fetch_yip, yip_exists
+from .datasets import did_you_mean, fetch_yip, yip_exists
 from .delivery.format import delivery_header, detect_delivery, select_plane
 from .header import HeaderData
 from .image_table import ImageTable
@@ -122,10 +122,10 @@ class YIPPackage:
 
     source: Source
     product_id: str | None
-    _files: Mapping[str, Path]
-    _inputs: Mapping[Path, _SourceFile]
-    _header_cards: Mapping[str, str]
-    _manifest_json: str | None
+    _files: Mapping[str, Path] = field(repr=False)
+    _inputs: Mapping[Path, _SourceFile] = field(repr=False)
+    _header_cards: Mapping[str, str] = field(repr=False)
+    _manifest_json: str | None = field(repr=False)
 
     @property
     def _manifest(self):
@@ -266,6 +266,12 @@ def open_yip(path_or_name, *, product_id=None, filenames=None) -> YIPPackage:
     path = Path(path_or_name).expanduser()
     if isinstance(path_or_name, str) and not path.exists() and yip_exists(path_or_name):
         path = Path(fetch_yip(path_or_name))
+    if not path.exists():
+        hint = did_you_mean(str(path_or_name))
+        raise FileNotFoundError(
+            f"no folder and no package of the catalog is called {str(path_or_name)!r}."
+            f"{hint}"
+        )
     root = path.resolve(strict=True)
     if (root / WRITE_LOCK).exists():
         raise ValueError("YIP source files changed during publication")

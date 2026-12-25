@@ -159,6 +159,11 @@ class TableOptics(AbstractOptics):
                 shifted wavelength as a band of width zero. See the class for what that
                 assumes.
         """
+        if not isinstance(table, ImageTable):
+            raise TypeError(
+                "expected a prepared package, TableOptics(open_yip(path).prepare()), "
+                f"got {type(table).__name__}"
+            )
         require_float64("TableOptics", table)
         own = table.band
         reference = table.grid.frame.reference_wavelength_nm
@@ -175,8 +180,11 @@ class TableOptics(AbstractOptics):
             width, most = (b.width_nm / b.center_nm for b in (self.band, own))
             if width > _WIDER * most * (1 + 4 * np.finfo(float).eps):
                 raise ValueError(
-                    f"the band has a fractional width of {width:.4g}, and one average "
-                    f"over {most:.4g} serves up to {_WIDER} times that: split the band"
+                    f"{self.band.low_nm:g} to {self.band.high_nm:g} nm is a band "
+                    f"{100 * width:.3g} percent wide. The images of this package are "
+                    f"averages over {100 * most:.3g} percent, and serve up to "
+                    f"{100 * _WIDER * most:.3g}: split the band, and make a table and "
+                    "an instrument for each part"
                 )
             # LAMBDA need not be the center of the table's own band.
             self._placed_nm = reference * center / own.center_nm
@@ -494,8 +502,8 @@ class TableOptics(AbstractOptics):
         if wavefront is not None:
             raise ValueError(
                 "a table cannot apply a wavefront. A mirror command or the drift of a "
-                "telescope needs optics that take one; a telescope that holds still is "
-                "one without a drift"
+                "telescope needs optics that take one (physicaloptix.live.LiveOptics)"
+                "; a telescope that holds still is one without a drift"
             )
         if grid.unit != "arcsec":
             raise ValueError("expected an arcsec grid")

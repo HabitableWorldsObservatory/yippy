@@ -298,6 +298,10 @@ def yip_info(name: str) -> Archive:
     try:
         return _CATALOG[name]
     except KeyError:
-        suggestions = difflib.get_close_matches(name, _CATALOG, n=5)
-        hint = f" Did you mean: {', '.join(suggestions)}?" if suggestions else ""
-        raise KeyError(f"Unknown YIP {name!r}.{hint}") from None
+        raise KeyError(f"Unknown YIP {name!r}.{did_you_mean(name)}") from None
+
+
+def did_you_mean(name: str) -> str:
+    """Return a sentence with the names of the catalog that are close, or nothing."""
+    close = difflib.get_close_matches(name, _CATALOG, n=5)
+    return f" Did you mean: {', '.join(close)}?" if close else ""

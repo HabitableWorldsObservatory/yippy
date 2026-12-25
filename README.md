@@ -134,6 +134,9 @@ be averaged over the circle.
 `TableOptics` puts a package behind the contract `optixstuff.optics.AbstractOptics`.
 What its readings are worth, from coronagraphs with a closed form:
 
+- **How wide a band may be.** The images of the public packages are averages over 10 percent
+  of the wavelength, and an optic of them serves up to 12.5 percent: 700 to 790 nm, and not
+  680 to 820. Take a wider band in parts, with a table and an instrument for each.
 - **A band average** is the same image at every node. A planet whose flux changes by a
   factor of two over a 20 percent band is counted wrong by 1 percent at 3.2 lambda/D
   and by 3 percent at 1.75, and a spectrograph sees a false slope. The true light in
@@ -159,7 +162,7 @@ What its readings are worth, from coronagraphs with a closed form:
 ## A package from an optic
 
 `yippy.write_optics` is the other direction: it writes the five files from any
-`optixstuff.AbstractOptics`, a live propagation as well as a table.
+`optixstuff.optics.AbstractOptics`, a live propagation as well as a table.
 
 ```python notest
 from optixstuff.spectral import Band
