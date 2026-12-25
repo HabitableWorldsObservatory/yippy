@@ -261,7 +261,7 @@ class TableOptics(AbstractOptics):
         except MemoryLimit:
             return None
         at = np.stack([x.ravel(), y.ravel()], axis=1)
-        ends = np.array(jax.jit(jax.vmap(points.window))(*at.T))
+        ends = np.array(_windows(points, *at.T))
         ends[~placed.ravel()] = np.inf, -np.inf, np.inf, -np.inf
         left, right, low, high = ends.T
         room = np.min([at.T - [left, low], [right, high] - at.T], axis=(0, 1))
@@ -575,3 +575,9 @@ class TableOptics(AbstractOptics):
 _compiled = partial(eqx.filter_jit, inline=jax.Inline.JAX_EARLY)
 _columns = _compiled(TableOptics._columns)
 _apply = _compiled(TableOptics._apply)
+
+
+@eqx.filter_jit
+def _windows(points, x, y):
+    """Return the window of the images that each point is read from, shape (N, 4)."""
+    return jax.vmap(points.window)(x, y)
