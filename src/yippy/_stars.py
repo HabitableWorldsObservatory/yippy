@@ -25,11 +25,11 @@ class StarImages(eqx.Module):
 
     What a mask leaves of a star grows as a power of its diameter. So the light of a
     pixel is a cubic spline through its logarithm, over the logarithm of the diameter.
-    From a star of diameter zero to the smallest other one the light grows as the power
-    that the spline has there, which is at least the second. Where a delivered star
-    leaves the pixel dark it is a monotone cubic through the light itself, over the
-    diameter, held between the two samples around it. A delivered diameter gives its
-    image to the last bit.
+    From a star of diameter zero, which may leave the pixel dark, to the smallest other
+    one the light grows as the power that the spline has there, which is at least the
+    second. Where any other star leaves the pixel dark it is a monotone cubic through
+    the light itself, over the diameter, held between the two samples around it. A
+    delivered diameter gives its image to the last bit.
 
     Attributes:
         grid: Pixel grid of the images, in lambda/D.
@@ -60,15 +60,15 @@ class StarImages(eqx.Module):
         if not np.all(np.isfinite(images) & (dark | (images >= np.finfo(float).tiny))):
             raise ValueError("samples must be finite, and zero or a normal number")
         self.grid, self.images = grid, as_float_leaf(images)
-        self.diameters_lod, dark = as_float_leaf(diameters_lod), np.any(dark, axis=0)
-        sizes = self.diameters_lod
-        self._linear = _Monotone(sizes, self.images) if np.any(dark) else None
+        self.diameters_lod = sizes = as_float_leaf(diameters_lod)
         self._with_point = bool(sizes[0] == 0)
         wide = slice(int(self._with_point), None)
-        light = jnp.log(jnp.where(dark, 1, self.images))
+        dark = np.any(dark[wide], axis=0)
+        self._linear = _Monotone(sizes, self.images) if np.any(dark) else None
+        light = jnp.log(jnp.where(dark, 1, self.images[wide]))
         # A point and one star do not tell a power.
         lone = self._with_point and sizes.size == 2
-        self._log = None if lone else _Cubic(jnp.log(sizes[wide]), light[wide])
+        self._log = None if lone else _Cubic(jnp.log(sizes[wide]), light)
 
     def image(self, diameter_lod) -> Image:
         """Return the image of a centered star, as a density.
@@ -87,14 +87,15 @@ class StarImages(eqx.Module):
             light = self._linear(diameter_lod)
             # Select and not clip, so that a value on a bound keeps its slope.
             light = jnp.where(light < low, low, jnp.where(light > high, high, light))
-            data = jnp.where(jnp.any(self.images == 0, axis=0), light, data)
+            dark = jnp.any(self.images[int(self._with_point) :] == 0, axis=0)
+            data = jnp.where(dark, light, data)
         # The sample itself at a delivered diameter, with the slope of the curve.
         exact = self.images[knot] + (data - jax.lax.stop_gradient(data))
         data = jnp.where(diameters[knot] == diameter_lod, exact, data)
         return density_image(data, self.grid, STELLAR_RECONSTRUCTION)
 
     def _follow_power(self, diameter_lod):
-        """Return the light of the pixels that no delivered star leaves dark."""
+        """Return the light of the pixels that no star but a point leaves dark."""
         smallest = self.diameters_lod[int(self._with_point)]
         near = diameter_lod < smallest
         data, power = self.images[-1], 2.0
