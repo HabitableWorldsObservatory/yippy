@@ -136,7 +136,9 @@ def _measure(
         if not inside or np.any(unknown & near):
             return None, unknown, image.cutoff
         data = np.asarray(image.data, dtype=float).reshape(grid.shape) * lod**2
-        return data, unknown, image.cutoff
+        # The filter also reads pixels beyond the circle. Continue the
+        # image by zero there, as at the edge of the delivered stamp.
+        return np.where(unknown, 0.0, data), unknown, image.cutoff
 
     star, unknown, cutoff = density([0.0, 0.0], diameter_arcsec)
     if star is None:
