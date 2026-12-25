@@ -174,7 +174,9 @@ diameters follow from `error` (0.02 unless given): the largest error of the read
 a source over the largest peak of an image, for a star over the peak of its image, and
 for the sky in transmission. It checks between the offsets with the reader itself,
 reads the finished package back through `TableOptics`, and refuses if it is beyond
-the error. The errors are bounds at the places that it checked; elsewhere the reader
+the error. A live optic is slow at this, and nothing is printed on the way: 70 offsets out
+to 14 lambda/D of a vortex on 128 pupil samples took ten minutes on one core. A smaller
+`reach_lod` or a larger `error` needs fewer images. The errors are bounds at the places that it checked; elsewhere the reader
 was within them on the optics of the tests.
 
 - **Layout.** An optic with two mirrors gets a quadrant, any other a full table. One
