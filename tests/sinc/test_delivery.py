@@ -140,7 +140,8 @@ def test_delivery_corruption(tmp_path, defect):
         rows[-1] = ",".join(row)
         path.write_text("\n".join(rows) + "\n")
     save_manifest(tmp_path, m)
-    with pytest.raises(ValueError):
+    why = "negative or nonfinite" if defect == "negative" else None
+    with pytest.raises(ValueError, match=why):
         route_interpolation(tmp_path, "auto")
 
 

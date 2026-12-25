@@ -243,23 +243,25 @@ def test_star_without_a_delivered_image(optic):
 def test_marks_where_an_image_ends(tmp_path, optic):
     """Fails if a sample that the moved image does not reach passes for a dark one.
 
-    A table along +x is moved by 8 lambda/D for a source at (0, -8), and its stamp ends
-    at 10, so nothing is known from 2 above the axis on, nor from 2 right of it. The
-    detector is displaced by (1, 0.5), and the ends move with the image. On the stamp
-    of a delivered offset nothing ends. Without an image on the axis, a point nearer
-    than the first offset is unknown.
+    A table along +x is moved by 8 lambda/D for a source at (0, 8), and its stamp ends
+    at 10, so nothing is known from 2 below the axis on, nor from 2 right of it, and
+    from 2 above it for a source at (0, -8). The detector is displaced by (1, 0.5), and
+    the ends move with the image. On the stamp of a delivered offset nothing ends.
+    Without an image on the axis, a point nearer than the first offset is unknown.
     """
     grid = PixelGrid.regular((30, 30), 0.5 * LOD, "arcsec")
     x, y = (np.asarray(axis) / LOD for axis in grid.coordinates())
     pose = Pose(LOD * np.array([1.0, 0.5]))
-    image = optic.columns([0.0, -8 * LOD], None, NODE, grid, pose=pose)
     u, v = x - 1.0, y - 0.5
-    cut = np.asarray(image.status) & SOURCE_LEFT_OUT != 0
-    np.testing.assert_array_equal(cut, (v > 1.5) | (u > 1.5))
-    truth = cf.images(u, v)(0.0, -8.0) / LOD**2
-    assert np.max(np.abs(image.data - truth)[~cut]) < 0.01 * truth.max()
-    near = np.hypot(u, v + 8) <= 4
-    np.testing.assert_array_equal(is_unknown(image.status), cut & near)
+    for side in (1, -1):
+        image = optic.columns([0.0, 8 * side * LOD], None, NODE, grid, pose=pose)
+        cut = np.asarray(image.status) & SOURCE_LEFT_OUT != 0
+        np.testing.assert_array_equal(cut, (v * side < -1.5) | (u > 1.5))
+        truth = cf.images(u, v)(0.0, 8.0 * side) / LOD**2
+        peak = cf.images(0.0, 8.0)(0.0, 8.0) / LOD**2
+        assert np.max(np.abs(image.data - truth)[~cut]) < 0.01 * peak
+        near = np.hypot(u, v - 8 * side) <= 4
+        np.testing.assert_array_equal(is_unknown(image.status), cut & near)
     assert not np.any(optic.columns([8 * LOD, 0.0], None, NODE, grid).status)
 
     table = cf.write_closed_form(tmp_path / "yip", (0.8, 1.6, 3.0, 5.0))
