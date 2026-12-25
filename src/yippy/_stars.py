@@ -23,20 +23,26 @@ class _Monotone(interpax.PchipInterpolator):
 class StarImages(eqx.Module):
     """The images of centered stars, read between the delivered diameters.
 
-    The light of a pixel is a cubic spline through its logarithm, over the diameter.
-    Where a delivered star leaves the pixel dark it is a monotone cubic through the
-    light itself, held between the two samples around the diameter. A delivered
-    diameter gives its image to the last bit.
+    What a mask leaves of a star grows as a power of its diameter. So the light of a
+    pixel is a cubic spline through its logarithm, over the logarithm of the diameter.
+    From a star of diameter zero to the smallest other one the light grows as the power
+    that the spline has there, which is at least the second. Where a delivered star
+    leaves the pixel dark it is a monotone cubic through the light itself, over the
+    diameter, held between the two samples around it. A delivered diameter gives its
+    image to the last bit.
 
     Attributes:
         grid: Pixel grid of the images, in lambda/D.
         images: Delivered images as light per pixel, shape (N, ny, nx).
+        diameters_lod: Their diameters in lambda/D, shape (N,).
     """
 
     grid: PixelGrid
     images: Array
-    _log: _Cubic
+    diameters_lod: Array
+    _log: _Cubic | None
     _linear: _Monotone | None
+    _with_point: bool = eqx.field(static=True)
 
     def __init__(self, images, diameters_lod, grid: PixelGrid):
         """Fit the curves on the host.
@@ -54,14 +60,15 @@ class StarImages(eqx.Module):
         if not np.all(np.isfinite(images) & (dark | (images >= np.finfo(float).tiny))):
             raise ValueError("samples must be finite, and zero or a normal number")
         self.grid, self.images = grid, as_float_leaf(images)
-        diameters, dark = as_float_leaf(diameters_lod), np.any(dark, axis=0)
-        self._linear = _Monotone(diameters, self.images) if np.any(dark) else None
-        self._log = _Cubic(diameters, jnp.log(jnp.where(dark, 1, self.images)))
-
-    @property
-    def diameters_lod(self) -> Array:
-        """Delivered diameters in lambda/D."""
-        return self._log.x
+        self.diameters_lod, dark = as_float_leaf(diameters_lod), np.any(dark, axis=0)
+        sizes = self.diameters_lod
+        self._linear = _Monotone(sizes, self.images) if np.any(dark) else None
+        self._with_point = bool(sizes[0] == 0)
+        wide = slice(int(self._with_point), None)
+        light = jnp.log(jnp.where(dark, 1, self.images))
+        # A point and one star do not tell a power.
+        lone = self._with_point and sizes.size == 2
+        self._log = None if lone else _Cubic(jnp.log(sizes[wide]), light[wide])
 
     def image(self, diameter_lod) -> Image:
         """Return the image of a centered star, as a density.
@@ -72,7 +79,7 @@ class StarImages(eqx.Module):
         diameters = self.diameters_lod
         knot = jnp.searchsorted(diameters, diameter_lod, side="right") - 1
         knot = jnp.clip(knot, 0, diameters.size - 1)
-        data = jnp.exp(self._log(diameter_lod))
+        data = self._follow_power(diameter_lod)
         if self._linear is not None:
             left = jnp.minimum(knot, diameters.size - 2)
             pair = self.images[left], self.images[left + 1]
@@ -85,3 +92,21 @@ class StarImages(eqx.Module):
         exact = self.images[knot] + (data - jax.lax.stop_gradient(data))
         data = jnp.where(diameters[knot] == diameter_lod, exact, data)
         return density_image(data, self.grid, STELLAR_RECONSTRUCTION)
+
+    def _follow_power(self, diameter_lod):
+        """Return the light of the pixels that no delivered star leaves dark."""
+        smallest = self.diameters_lod[int(self._with_point)]
+        near = diameter_lod < smallest
+        data, power = self.images[-1], 2.0
+        if self._log is not None:
+            data = jnp.exp(self._log(jnp.log(jnp.where(near, smallest, diameter_lod))))
+        if not self._with_point:
+            return data
+        point, star = self.images[:2]
+        rise = star - point
+        if self._log is not None:
+            # The power that meets the spline without a kink.
+            steep = star * self._log(jnp.log(smallest), 1)
+            power = jnp.clip(steep / jnp.where(rise == 0, 1, rise), 2, 12)
+        part = jnp.where(near, diameter_lod / smallest, 1)
+        return jnp.where(near, point + rise * part**power, data)

@@ -10,7 +10,7 @@ from hwoutils.testbudget.compiles import compile_count, install
 from hwoutils.testing import ulps
 from optixstuff.grids import PixelGrid
 from optixstuff.spectral import Band
-from scipy.interpolate import CubicSpline, PchipInterpolator
+from scipy.interpolate import PchipInterpolator
 from synthetic_yip import write_synthetic_yip
 
 from yippy import open_yip
@@ -29,13 +29,17 @@ def _table(path, **options):
 def test_star_between_diameters():
     """Fails if a pixel is not read from its own curve, or a delivered star is changed.
 
-    A pixel with light at every diameter follows the cubic through its logarithm. One
-    that is dark somewhere follows the monotone cubic through its light, which may
-    neither fall below zero beside a dark sample nor lose its slope there. The truth is
-    SciPy, to rounding.
+    A pixel with light at every diameter holds what a mask of fourth order leaves, down
+    to 1e-30 of a point, and is read as that law. One that is dark somewhere follows
+    the monotone cubic of SciPy through its light, which may neither fall below zero
+    beside a dark sample nor lose its slope there.
     """
     diameters = np.array([0.0, 0.1, 0.25, 0.5])
-    lit = np.exp([-16.0, -15.0, -12.0, -11.0])
+
+    def leak(size):
+        return 1e-30 + 3e-4 * size**4
+
+    lit = leak(diameters)
     dark = np.array(
         [[0, 1e-10, 3e-10, 5e-10], [0, 0, 0, 0], [0.8, 0, 0.8, 0.9], [1, 1, 1, 0]]
     )
@@ -46,8 +50,7 @@ def test_star_between_diameters():
     below = np.nextafter(0.1, 0.0)
     for size in (0.03, below, 0.2, 0.4):
         found = read(size)
-        expected = np.exp(CubicSpline(diameters, np.log(lit))(size))
-        np.testing.assert_allclose(found[0, 0], expected, rtol=1e-12)
+        np.testing.assert_allclose(found[0, 0], leak(size), rtol=1e-9)
         expected = PchipInterpolator(diameters, dark, axis=1)(size)
         np.testing.assert_allclose(
             found[1:, 1:].ravel(), np.maximum(expected, 0), rtol=1e-12, atol=1e-16
