@@ -300,7 +300,9 @@ class HeaderData:
         pitch, comment = None, ""
         if "PIXSCALE" in header:
             pitch, comment = float(header["PIXSCALE"]), header.comments["PIXSCALE"]
-        angle = re.search(r"\b(?:arcsec|mas|uas|deg|arcmin|rad)\b", comment, re.I)
+        angle = re.search(
+            r"\b(?:arcsec|mas|uas|deg|arcmin|rad|mrad|urad)\b", comment, re.I
+        )
         if angle and not re.search(r"/\s*D\b", comment):
             if diameter_m is None or lambda0_nm is None:
                 raise ValueError(

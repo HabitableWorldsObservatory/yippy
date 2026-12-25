@@ -149,6 +149,10 @@ def test_a_card_in_an_unknown_unit_is_refused():
     np.testing.assert_allclose(
         HeaderData.from_fits_header(angle).pixscale_lod, 0.5, rtol=1e-4
     )
+    angle["PIXSCALE"] = (5e-5, "[mrad/pixel]")
+    np.testing.assert_allclose(
+        HeaderData.from_fits_header(angle).pixscale_lod, 0.5, rtol=1e-12
+    )
     both = fits.Header([("PIXSCALE", 0.25, "in lambda0/D, which is 18.9 mas")])
     assert HeaderData.from_fits_header(both).pixscale_lod == 0.25
     header = fits.Header([("LAMBDA", 0.55, "[furlogs]")])
