@@ -335,11 +335,13 @@ def test_one_wavelength_and_scaling(table_1d):
         alone.columns(jnp.zeros(2), 0.1 * LOD, NODE, grid, Wavefront((), []))
 
 
-def test_average_in_another_band(tmp_path):
+def test_average_in_another_band(tmp_path, optic):
     """Fails if a band average is refused outside its own band or placed off center.
 
     The table averages 450 to 550 nm. In a band centered on 660 nm the source and the
-    samples scale by 1.32, and the cutoff with the blue edge of the average.
+    samples scale by 1.32, and the cutoff with the blue edge of the average. Optics that
+    are moved to a band hold the arrays that they came from, and give the same images as
+    optics that are made for it, marks included: some samples lie where images end.
     """
     table = cf.write_closed_form(tmp_path / "yip", band_nm=(450.0, 550.0))
     own, moved = TableOptics(table), TableOptics(table, band=Band(600.0, 720.0))
@@ -356,6 +358,16 @@ def test_average_in_another_band(tmp_path):
     assert there.cutoff == pytest.approx(1 / (1.32 * 0.9 * LOD))
     with pytest.raises(ValueError, match="fractional width"):
         TableOptics(table, band=Band(500.0, 800.0))
+    shared = own.with_band(Band(600.0, 720.0))
+    assert shared._own is own._own and shared.band == moved.band
+    wide = PixelGrid.regular((12, 12), 1.32 * 1.9 * LOD, "arcsec")
+    light = jnp.ones((1, *moved.lattice(wide).grid.shape))
+    one, other = (o.apply(light, [650.0], wide) for o in (shared, moved))
+    assert 0 < np.count_nonzero(one.status) < one.status.size
+    np.testing.assert_array_equal(one.data, other.data)
+    np.testing.assert_array_equal(one.status, other.status)
+    # One wavelength that scales over a band has no single image to share.
+    assert optic.with_band(Band(450.0, 550.0))._own is None
 
 
 def test_own_lattice(optic):

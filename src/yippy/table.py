@@ -61,13 +61,15 @@ _DISK_WEIGHTS = np.array([2, 1, 1, 1, 1, 1, 1]) / 8
 class _Own(eqx.Module):
     """The points of the optic's own lattice, rendered at once.
 
+    All of it is in lambda/D, so it is the same in every band.
+
     Attributes:
         operator: Reads of all points, gathered by stored image.
         window: The part of the native grid that the images of all points cover, as
             (left, right, low, high) in lambda/D.
         ends: The same for each point whose image ends near it, shape (K, 4). A point
             without a place covers nothing.
-        at: Positions of these points in arcsec, shape (K, 2).
+        at: Positions of these points in lambda/D, shape (K, 2).
     """
 
     operator: BlendSceneOperator
@@ -121,9 +123,10 @@ class TableOptics(AbstractOptics):
     Samples are densities: SAMPKIND must be ``point``, and the detector integrates over
     its pixels. A rotated sampling basis is read with a cubic kernel.
 
-    **Cost.** Most of the building time is for scenes: for ``eac1_aavc_2d`` about 4 of 5
-    s, and 70 of 167 MiB. An optic that never sees one pays for it too. A module cannot
-    keep what its first ``apply`` builds, and a compiled one sees the images traced.
+    **Cost.** Most of the building time is for scenes: for ``eac1_aavc_2d`` about 1.2 of
+    1.4 s, and 70 of 167 MiB. An optic that never sees one pays for it too. A module
+    cannot keep what its first ``apply`` builds, and a compiled one sees the images
+    traced. One package in several bands takes all of it once, with :meth:`with_band`.
 
     Attributes:
         table: The prepared package.
@@ -142,7 +145,9 @@ class TableOptics(AbstractOptics):
     _grid: PixelGrid = eqx.field(static=True)
     _own: _Own | None
 
-    def __init__(self, table: ImageTable, *, band: Band | None = None):
+    def __init__(
+        self, table: ImageTable, *, band: Band | None = None, _own: _Own | None = None
+    ):
         """Bind a prepared package, on the host.
 
         Args:
@@ -176,7 +181,22 @@ class TableOptics(AbstractOptics):
         self._sky = average_sky(table.sky, getattr(table.points, "layout", None))
         native = self._place_cells()
         self._grid = native.to_arcsec(self._placed_nm or self.band.low_nm)
-        self._own = self._gather_own(native)
+        # One image for all wavelengths is what the points can be gathered from.
+        if self._placed_nm is None:
+            self._own = None
+        else:
+            self._own = self._gather_own(native) if _own is None else _own
+
+    def with_band(self, band: Band) -> "TableOptics":
+        """Return the optics of the same package in another band.
+
+        A package is one drawing in lambda/D, so both share all of their arrays, and
+        the second one takes neither the time nor the memory of the first::
+
+            blue = TableOptics(package, band=Band(500.0, 550.0))
+            red = blue.with_band(Band(700.0, 770.0))
+        """
+        return TableOptics(self.table, band=band, _own=self._own)
 
     def _reach(self) -> Support:
         """Four lambda/D, or half a delivered image's half-width if that is less."""
@@ -217,9 +237,9 @@ class TableOptics(AbstractOptics):
         raise ValueError("the table has no place for a point at the axis")
 
     def _gather_own(self, native) -> _Own | None:
-        """Gather the reads of all points, if one image serves every wavelength."""
+        """Gather the reads of all points, if they fit into the memory."""
         points = self.table.points
-        if self._placed_nm is None or not isinstance(points, PointImages):
+        if not isinstance(points, PointImages):
             return None
         x, y = (np.asarray(axis) for axis in native.coordinates())
         placed = np.hypot(x, y) >= self._first_offsets[0]
@@ -236,12 +256,11 @@ class TableOptics(AbstractOptics):
         room = np.min([at.T - [left, low], [right, high] - at.T], axis=(0, 1))
         radius = float(self.support.radius_arcsec) * (1 + _ROUND)
         near = room * native.frame.lod_to_arcsec(self._placed_nm) <= radius
-        places = np.stack([np.ravel(a) for a in self._grid.coordinates()], axis=1)
         return _Own(
             operator,
             as_float_leaf([left.max(), right.min(), low.max(), high.min()]),
             as_float_leaf(ends[near]),
-            as_float_leaf(places[near]),
+            as_float_leaf(at[near]),
         )
 
     @property
@@ -419,7 +438,7 @@ class TableOptics(AbstractOptics):
             def add_marks(words, point):
                 ends, at = point
                 cut = self._is_cut(ends, scale, grid, pose)
-                mark = self.mark_source(False, at, None, grid, pose)
+                mark = self.mark_source(False, at * scale, None, grid, pose)
                 return words | jnp.where(cut, mark, 0), None
 
             cut = self._is_cut(scene.window, scale, grid, pose)
