@@ -14,12 +14,13 @@ import equinox as eqx
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.constants import arcsec2rad
+from hwoutils.conversions import lambda_d_to_arcsec
 from hwoutils.precision import require_float64
 from hwoutils.provenance import stamp_tree
 from optixstuff.grids import Frame, Image, Measure, PixelGrid
 from optixstuff.light import PIXEL_UNKNOWN, SOURCE_LEFT_OUT, SOURCE_UNKNOWN
 from optixstuff.optics import AbstractOptics
-from optixstuff.spectral import Band, gauss_legendre_cells
+from optixstuff.spectral import Band
 from scipy.interpolate import CubicSpline, RectBivariateSpline
 
 from ._points import PointImages
@@ -412,20 +413,11 @@ def _star_images(views, lod, largest_lod, error):
     return np.array(diameters), np.stack([image(d) for d in diameters])
 
 
-def _rule(band, count):
-    """Return the nodes and weights of a flat average over the band."""
-    if not band.width_nm:
-        return np.array([band.center_nm]), np.ones(1)
-    nodes, weights = gauss_legendre_cells([band.low_nm, band.high_nm], count)
-    nodes, weights = np.ravel(nodes), np.ravel(weights)
-    return nodes, weights / weights.sum()
-
-
 def _nodes_of(optics, band, lod, grid, reach, error):
     """Return a rule fine enough for the images of the nearest and farthest source."""
     count = 3
     while True:
-        rules = [_rule(band, count), _rule(band, 2 * count + 1)]
+        rules = [band.mean_rule(count), band.mean_rule(2 * count + 1)]
         if not band.width_nm:
             return rules[0]
         views = [_Views(optics, *rule, grid) for rule in rules]
@@ -474,7 +466,7 @@ def _diameter_m(optics, band):
         middle = (low + high) / 2
         low, high = (low, middle) if takes(middle) else (middle, high)
     # The refusal allows for rounding, far below what a diameter is known to.
-    return float(f"{cutoff * high * 1e-9 / arcsec2rad:.8g}")
+    return float(f"{lambda_d_to_arcsec(cutoff, high, 1.0):.8g}")
 
 
 def _chromatic(optics, nodes, weights, band, grid, places):
@@ -592,7 +584,7 @@ def write_optics(
     if obscured is None and (share := optics.open_share) is not None:
         # A sampled edge of a clear pupil may give a share a little above one.
         obscured = max(1.0 - float(share), 0.0)
-    lod = float(center * 1e-9 / diameter_m / arcsec2rad)
+    lod = float(lambda_d_to_arcsec(1.0, center, diameter_m))
     step_lod = _STEP * band.low_nm / center
     size = 2 * int(np.ceil((reach_lod + _MARGIN) / step_lod))
     grid = PixelGrid.regular((size, size), step_lod * lod, "arcsec")

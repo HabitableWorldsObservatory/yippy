@@ -14,7 +14,6 @@ from scipy.interpolate import CubicSpline, PchipInterpolator
 from synthetic_yip import write_synthetic_yip
 
 from yippy import open_yip
-from yippy._jax_funcs import _safe_hypot
 from yippy._layout import complete_layout
 from yippy._points import PointImages
 from yippy._stars import StarImages
@@ -216,9 +215,6 @@ def test_negative_radial_offsets_and_extreme_distances():
     )
     np.testing.assert_array_equal(offsets[:, 0], [0.0, 1.0])
     np.testing.assert_array_equal(images[1], data[1, :, ::-1])
-    for x in (1e20, 1e-25):
-        np.testing.assert_array_equal(_safe_hypot(jnp.float32(x), 0.0), np.float32(x))
-    assert jax.grad(_safe_hypot)(0.0, 0.0) == 0.0
 
 
 def test_another_table_of_one_shape_compiles_nothing(tmp_path, table_2d):

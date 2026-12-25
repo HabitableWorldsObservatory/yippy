@@ -10,7 +10,7 @@ import numpy as np
 from hwoutils.constants import arcsec2rad, two_pi
 from hwoutils.leaves import as_float_leaf
 from hwoutils.memory import DEFAULT_MAX_BYTES, MemoryLimit
-from hwoutils.numerics import within
+from hwoutils.numerics import safe_hypot, within
 from hwoutils.precision import require_float64
 from jaxtyping import Array, ArrayLike
 from optixstuff.grids import Image as NativeImage
@@ -29,7 +29,6 @@ from optixstuff.optics import AbstractOptics, Support
 from optixstuff.spectral import Band, within_band
 
 from ._blend import EDGE_LOD
-from ._jax_funcs import _safe_hypot
 from ._points import PointImages
 from ._sky_trans import average_sky
 from .image_table import ImageTable
@@ -334,7 +333,7 @@ class TableOptics(AbstractOptics):
         def read(nm):
             scale = table.grid.frame.lod_to_arcsec(nm)
             at = jnp.where(finite, offset, 0.0) / scale
-            distance = _safe_hypot(*at)
+            distance = safe_hypot(*at)
             missing = self.mark_source(False, offset, diameter, grid, pose)
 
             def read_points(points, weights):
@@ -348,7 +347,7 @@ class TableOptics(AbstractOptics):
                 placed = placed & (distance >= self._first_offsets[0])
             else:
                 size = diameter / scale
-                spread = _safe_hypot(size, np.sqrt(8) * distance)
+                spread = safe_hypot(size, np.sqrt(8) * distance)
                 centered = within(spread, delivered[0], delivered[-1])
                 clear = (spread > delivered[-1]) & (
                     distance - size / 2 >= self._first_offsets[1]
