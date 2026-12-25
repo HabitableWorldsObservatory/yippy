@@ -211,21 +211,18 @@ def _measure(
 
 
 def _inner_working_angle(separations, throughput):
-    """The first separation at which the throughput is half of its largest value."""
+    """The separation at which the throughput rises to half of its largest value.
+
+    It is the first separation if the throughput is that large there already. The angle
+    then lies at that separation or closer in.
+    """
     half = np.max(throughput) / 2
-    if len(separations) == 1:
-        return float(separations[0])
+    right = int(np.argmax(throughput >= half))
+    if right == 0 or throughput[right] == half:
+        return float(separations[right])
     fit = PchipInterpolator(separations, throughput)
-    for left, right, low, high in zip(
-        separations[:-1], separations[1:], throughput[:-1], throughput[1:], strict=True
-    ):
-        if low == half:
-            return float(left)
-        if high == half:
-            return float(right)
-        if (low - half) * (high - half) < 0:
-            return root_scalar(lambda s: fit(s) - half, bracket=(left, right)).root
-    return float(separations[0])
+    ends = separations[right - 1], separations[right]
+    return float(root_scalar(lambda s: fit(s) - half, bracket=ends).root)
 
 
 def _contrast(curves):
@@ -260,8 +257,9 @@ def export_exosims(
     ``arcsec`` converts both separation and aperture area. The core-mean-intensity
     file holds the mean stellar flux fraction per image pixel inside the circle. The
     inner working angle is read between the separations of the files, so a few
-    separations give a coarse one. Array extent is not an outer working angle and is
-    not exported as one.
+    separations give a coarse one, and it is the first of them if the throughput is
+    half of its largest value there already. Array extent is not an outer working angle
+    and is not exported as one.
 
     Args:
         optics: A ``TableOptics``, or another optic that gives images.

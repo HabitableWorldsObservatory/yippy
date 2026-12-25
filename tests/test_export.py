@@ -51,9 +51,17 @@ def _column(directory, name):
     return fits.getdata(directory / f"{name}.fits")[:, 1]
 
 
-def test_half_maximum_at_the_last_sample():
-    """A falling curve may first meet half of its maximum at the right endpoint."""
-    assert _inner_working_angle(np.arange(3.0), np.array([2.0, 1.5, 1.0])) == 2.0
+@pytest.mark.parametrize(
+    ("throughput", "expected"),
+    [
+        ([0.0, 0.5, 1.0, 0.4], 1.0),  # at a sample, and not where the light falls again
+        ([0.6, 1.0, 1.0, 0.1], 0.0),  # beyond the angle everywhere: the first one
+        ([1.0, 0.8, 0.6, 0.5], 0.0),  # a field stop is no inner working angle
+    ],
+)
+def test_the_working_angle_is_where_the_light_rises(throughput, expected):
+    """Fails if the edge of a field stop passes for the inner working angle."""
+    assert _inner_working_angle(np.arange(4.0), np.array(throughput)) == expected
 
 
 def test_the_files_hold_the_closed_form(optic, synthetic_2d, tmp_path):

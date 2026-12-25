@@ -24,6 +24,7 @@ from optixstuff.spectral import Band
 from scipy.interpolate import CubicSpline, RectBivariateSpline
 
 from ._points import PointImages
+from ._stars import StarImages
 from ._version import __version__
 from .package import open_yip
 from .table import TableOptics
@@ -383,7 +384,7 @@ def _reads_as_line(views, lod, grid_lod, sky, reach, error):
     )
 
 
-def _star_images(views, lod, largest_lod, error):
+def _star_images(views, lod, grid_lod, largest_lod, error):
     """Return diameters in lambda/D and the star's image for each, fine enough."""
     diameters = list(largest_lod * np.array([0, 1 / 32, 1 / 8, 1 / 4, 1 / 2, 3 / 4, 1]))
 
@@ -392,13 +393,15 @@ def _star_images(views, lod, largest_lod, error):
         return data.astype(np.float64)  # precision-ok: PREC-3 spline fit on the host
 
     for _ in range(_ROUNDS):
-        stack = np.log(np.stack([image(d) for d in diameters]))
-        spline = CubicSpline(diameters, stack)
+        reader = StarImages(
+            np.stack([image(d) for d in diameters]), diameters, grid_lod
+        )
         new, worst = [], 0.0
         for inner, outer in pairwise(diameters):
             middle = (inner + outer) / 2
             truth = image(middle)
-            value = np.max(np.abs(np.exp(spline(middle)) - truth)) / np.max(truth)
+            read = np.asarray(reader.image(middle).integrated().data)
+            value = np.max(np.abs(read - truth)) / np.max(truth)
             # The images of the smallest stars are rounding and no light.
             if np.max(truth) <= _NO_LIGHT:
                 continue
@@ -627,7 +630,7 @@ def write_optics(
     checked = _refine(table, turn, reach_lod, _MARGIN_OF_ERROR * error)
 
     largest = star_arcsec / lod
-    diameters, stars = _star_images(views, lod, largest, error)
+    diameters, stars = _star_images(views, lod, grid_lod, largest, error)
     offsets = table.offsets()
     arrays = {
         "grid": grid_lod,
