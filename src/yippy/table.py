@@ -1,6 +1,7 @@
 """A delivered coronagraph table as an optic: images of points, stars and the sky."""
 
 from dataclasses import replace
+from functools import partial
 
 import equinox as eqx
 import jax
@@ -353,6 +354,9 @@ class TableOptics(AbstractOptics):
                 diameter, bad, "expected a finite nonnegative diameter"
             )
         require_float64("source", offset, diameter)
+        return _columns(self, offset, diameter, nodes, grid, pose)
+
+    def _columns(self, offset, diameter, nodes, grid, pose):
         finite = jnp.all(jnp.isfinite(offset))
         table = self.table
         delivered = table.stars.diameters_lod
@@ -437,6 +441,9 @@ class TableOptics(AbstractOptics):
                     f"{_MAX_READS}: give a lattice with fewer points"
                 )
             return super().apply(light, nodes, grid, wavefront, pose, *given)
+        return _apply(self, light, nodes, grid, pose)
+
+    def _apply(self, light, nodes, grid, pose):
         scene, table = self._own, self.table
         native = scene.operator.render(jnp.sum(light, axis=0))
         native = density_image(native, table.grid)
@@ -561,3 +568,10 @@ class TableOptics(AbstractOptics):
             shift_xy_px=shift,
         )
         return read.data, jnp.where(inside, 0, PIXEL_UNKNOWN).astype(jnp.int32)
+
+
+# A loop with a function made inside of the call is a new program at each call by hand.
+# Inside of another program nothing changes.
+_compiled = partial(eqx.filter_jit, inline=jax.Inline.JAX_EARLY)
+_columns = _compiled(TableOptics._columns)
+_apply = _compiled(TableOptics._apply)
