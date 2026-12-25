@@ -51,8 +51,8 @@ _WIDER = 1.25
 used over 12.5 lacks about a fifth of the blur that it lacks over 20."""
 
 _TURN = two_pi * np.arange(6) / 6
-_DISK = np.sqrt(2 / 3) / 2 * np.stack([np.cos(_TURN), np.sin(_TURN)], axis=1)
-_DISK = np.concatenate([np.zeros((1, 2)), _DISK])
+_RING = np.sqrt(2 / 3) / 2 * np.stack([np.cos(_TURN), np.sin(_TURN)], axis=1)
+_DISK = np.concatenate([np.zeros((1, 2)), _RING])
 """Seven points on a disk of unit diameter that average degree five exactly, ..."""
 _DISK_WEIGHTS = np.array([2, 1, 1, 1, 1, 1, 1]) / 8
 """... with these weights."""
