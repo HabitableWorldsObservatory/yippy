@@ -29,6 +29,7 @@ from optixstuff.testing_optics import check_optics
 from synthetic_yip import STELLAR_LEVEL
 
 from yippy._sky_trans import average_sky
+from yippy.export import _images
 from yippy.table import TableOptics
 from yippy.testing import _disk_average
 
@@ -297,7 +298,7 @@ def test_even_sky_on_a_map_that_is_not_square():
     np.testing.assert_allclose(average_sky(sky, "1d").data, level, rtol=0, atol=2e-3)
 
 
-def test_one_wavelength_and_scaling(table_1d):
+def test_one_wavelength_and_scaling(table_1d, tmp_path):
     """Fails if a missing wavelength is silently served or a scale is frozen.
 
     The level of a star keeps its fraction per lambda/D, so its density per square
@@ -328,6 +329,32 @@ def test_one_wavelength_and_scaling(table_1d):
     )
     rule = BandRule([500.0, 600.0], [45.0, 55.0], Band(500.0, 600.0))
     assert np.all(np.isin(alone.coarse(rule, 1).nodes_nm, rule.nodes_nm))
+    # The wavelength of a single plane can differ from its coordinate unit.
+    table = cf.write_closed_form(
+        tmp_path,
+        (0.0, 1.0, 2.0),
+        npix=32,
+        band_nm=(450.0, 450.0),
+        diameters_lod=(0, 0.05),
+    )
+    mono = TableOptics(table)
+    assert mono.band == Band(450.0, 450.0)
+    native = table.grid.to_arcsec(500.0)
+    grid, _, offsets = _images(mono, 450.0, None)
+    np.testing.assert_array_max_ulp(offsets, np.arange(3) * 500 / 450, maxulp=2)
+    assert grid.step == pytest.approx(native.step)
+    given = table.points.images[1] / native.pixel_area
+    for nm in (450.0, 600.0):
+        optic = mono if nm == 450.0 else TableOptics(table, band=Band(450.0, 600.0))
+        ratio = nm / 450.0
+        screen = table.grid.to_arcsec(500.0 * ratio)
+        image = optic.columns([LOD * ratio, 0.0], None, [nm], screen)
+        np.testing.assert_allclose(
+            image.data.reshape(native.shape) * ratio**2,
+            given,
+            rtol=0,
+            atol=ulps(512, given.max()),
+        )
     # A rule needs nodes for a table whose image moves with the wavelength only.
     assert scaled.varies_with_wavelength and not alone.varies_with_wavelength
     assert scaled.lod_arcsec(600.0) == pytest.approx(1.2 * scaled.lod_arcsec(500.0))

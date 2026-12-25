@@ -88,7 +88,8 @@ class TableOptics(AbstractOptics):
     (MINLAM below MAXLAM) is placed once, at its own LAMBDA or, with ``band``, at the
     center of another band that is relatively not much wider. An image of one
     wavelength serves that wavelength, or, with ``band``, every node of the band at the
-    node's own lambda/D, which is right for a mask whose size follows lambda/D.
+    node's wavelength scaled from the delivered one. This assumes that the
+    mask size follows lambda/D.
 
     **A star** is a source with a diameter, zero included. The table has centered stars
     only. One of diameter d at a distance p from the axis is read as the centered star
@@ -135,6 +136,7 @@ class TableOptics(AbstractOptics):
     table: ImageTable
     band: Band = eqx.field(static=True)
     support: Support
+    _scale: float = eqx.field(static=True)
     _placed_nm: float | None = eqx.field(static=True)
     _shortest_nm: float = eqx.field(static=True)
     _first_offsets: tuple[float, float] = eqx.field(static=True)
@@ -155,9 +157,14 @@ class TableOptics(AbstractOptics):
         own = table.band
         reference = table.grid.frame.reference_wavelength_nm
         self.table = table
-        self.band = band or own or Band(reference, reference)
+        # A monochromatic plane is sampled in LAMBDA/D even when its light
+        # has another wavelength (MINLAM = MAXLAM).
+        plane = table.header.minlam_nm if own is None else None
+        plane = reference if plane is None else plane
+        self._scale = reference / plane
+        self.band = band or own or Band(plane, plane)
         center, self._shortest_nm = self.band.center_nm, self.band.low_nm
-        self._placed_nm = None if self.band.width_nm else center
+        self._placed_nm = None if self.band.width_nm else center * self._scale
         if own is not None:
             width, most = (b.width_nm / b.center_nm for b in (self.band, own))
             if width > _WIDER * most * (1 + 4 * np.finfo(float).eps):
@@ -175,7 +182,7 @@ class TableOptics(AbstractOptics):
         self.support = self._reach()
         self._sky = average_sky(table.sky, getattr(table.points, "layout", None))
         native = self._place_cells()
-        self._grid = native.to_arcsec(self._placed_nm or self.band.low_nm)
+        self._grid = native.to_arcsec(self._placed_nm or self.band.low_nm * self._scale)
         self._own = self._gather_own(native)
 
     def _reach(self) -> Support:
@@ -183,7 +190,10 @@ class TableOptics(AbstractOptics):
         grid = self.table.grid
         radius = min(4.0, min(grid.shape) * grid.step / 4)
         return Support(
-            radius * grid.frame.lod_to_arcsec(self._placed_nm or self.band.high_nm),
+            radius
+            * grid.frame.lod_to_arcsec(
+                self._placed_nm or self.band.high_nm * self._scale
+            ),
             f"{radius:g} lambda/D. The delivered images may end far from the source.",
         )
 
@@ -474,7 +484,7 @@ class TableOptics(AbstractOptics):
         """Form the image at each node, or once where the table has one for all."""
         axes = ()
         if self._placed_nm is None:
-            data, status = jax.lax.map(read, nodes)
+            data, status = jax.lax.map(read, nodes * self._scale)
             axes = ("node",)
         else:
             data, status = read(self._placed_nm)
