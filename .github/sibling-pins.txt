@@ -1,7 +1,7 @@
 # Unreleased sibling libraries, applied as uv overrides in the same resolve.
 # Each pins the sibling's release head; delete a pin once PyPI carries that version.
-hwoutils @ git+https://github.com/CoreySpohn/hwoutils@2f7ca161117b81df176df31c8ddee18cc2b088d5
+hwoutils @ git+https://github.com/CoreySpohn/hwoutils@09d46c73dad986bfdd2b62cfbb0f954fb944412b
 orbix @ git+https://github.com/CoreySpohn/orbix@f2392fffbaed46eb23924110d74927fe4e163c13
-optixstuff @ git+https://github.com/CoreySpohn/optixstuff@592549f77bc87f08de081f892f49178964a3914f
-sinchole @ git+https://github.com/CoreySpohn/sinchole@839b93cfe43d65716432e2a02586885602f97286
-priorities @ git+https://github.com/CoreySpohn/priorities@2eb544f6e12555a34526b69c95d0537f10a41829
+optixstuff @ git+https://github.com/CoreySpohn/optixstuff@a8fe4532204c15d5a6b9a41a82c2f696d6026291
+sinchole @ git+https://github.com/CoreySpohn/sinchole@c37b4b0db78d3235ebfa24e54392bc034155bd0c
+priorities @ git+https://github.com/CoreySpohn/priorities@b72d6a9b777cc809eb22cb9144403b4edf4d1989
