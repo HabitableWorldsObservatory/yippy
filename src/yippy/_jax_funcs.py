@@ -173,4 +173,5 @@ def synthesize_psf(x, y, step, images, offsets, layout, blend):
     if layout != LayoutKind.FULL:
         psf = lax.cond(x < 0, lambda p: jnp.flip(p, axis=1), lambda p: p, psf)
         psf = lax.cond(y < 0, lambda p: jnp.flip(p, axis=0), lambda p: p, psf)
-    return jnp.maximum(psf, 0.0)
+    # A delivered zero keeps the slope in its own sample.
+    return jnp.where(psf < 0, 0, psf)

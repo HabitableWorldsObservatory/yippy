@@ -11,6 +11,7 @@ from optixstuff.grids import Image, Measure, PixelGrid
 
 from yippy._blend import OffsetBlend
 from yippy._layout import LayoutKind
+from yippy._points import PointImages
 
 # The offsets of a public quadrant package beside its mask, on a stamp that ends at 10.
 SPARSE_LOD = (0.0, 0.695, 1.017, 1.602, 2.863, 5.303, 8.0)
@@ -165,6 +166,29 @@ def test_delivered_offset_is_exact(tmp_path, sparse, kind):
         for d, e in ((0, 0), *((d, e) for d in (tiny, -tiny) for e in (tiny, -tiny)))
     )
     assert min(np.max(np.abs(on - near)) for near in beside) < 1e-4 * np.max(np.abs(on))
+
+
+def test_a_dark_pixel_at_its_own_offset():
+    """Fails if clipping halves the slope of a delivered zero in its own light.
+
+    The read is the identity on nonnegative samples, so the right slope and the
+    curvature of half its square are both one, even next to a bright pixel.
+    """
+    grid = PixelGrid.focal(7, 0.25, cf.FRAME)
+    images = np.zeros((3, 7, 7))
+    images[:, 3, 4] = 0.5
+    offsets = np.array([[0.0, 0.0], [0.25, 0.0], [0.5, 0.0]])
+    points = PointImages(images, offsets, grid)
+
+    def pixel(value):
+        changed = points.images.at[1, 3, 2].set(value)
+        moved = eqx.tree_at(lambda p: p.images, points, changed)
+        return moved.image(0.25, 0.0).integrated().data[3, 2]
+
+    values = jnp.array([0.0, 1e-18, 0.01])
+    curvature = jax.jacfwd(jax.grad(lambda x: pixel(x) ** 2 / 2))
+    for fn in (jax.grad(pixel), curvature):
+        np.testing.assert_array_equal(jax.jit(jax.vmap(fn))(values), 1.0)
 
 
 GRID = PixelGrid.focal(144, 1 / 12, cf.FRAME)
