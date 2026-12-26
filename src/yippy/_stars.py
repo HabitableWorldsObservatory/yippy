@@ -89,8 +89,10 @@ class StarImages(eqx.Module):
             light = jnp.where(light < low, low, jnp.where(light > high, high, light))
             dark = jnp.any(self.images[int(self._with_point) :] == 0, axis=0)
             data = jnp.where(dark, light, data)
-        # The sample itself at a delivered diameter, with the slope of the curve.
-        exact = self.images[knot] + (data - jax.lax.stop_gradient(data))
+        # The sample itself at a delivered diameter, with the slopes of the curve, which
+        # holds those of the samples too.
+        held = jax.lax.stop_gradient
+        exact = held(self.images[knot]) + (data - held(data))
         data = jnp.where(diameters[knot] == diameter_lod, exact, data)
         return density_image(data, self.grid, STELLAR_RECONSTRUCTION)
 

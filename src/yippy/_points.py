@@ -120,7 +120,8 @@ class PointImages(eqx.Module):
             self.layout,
             self.blend,
         )
-        # A delivered offset gives its image to the last bit, and the slope of the read.
+        # A delivered offset gives its image to the last bit, and the slopes of the
+        # read, with that in the image itself.
         flip = self.layout != LayoutKind.FULL
         node = jnp.stack([x, y])
         node = jnp.abs(node) if flip else node
@@ -128,7 +129,8 @@ class PointImages(eqx.Module):
         image = like(self.images[jnp.argmax(here)], read)
         image = jnp.where(flip & (x < 0), image[:, ::-1], image)
         image = jnp.where(flip & (y < 0), image[::-1], image)
-        exact = image + (read - jax.lax.stop_gradient(read))
+        held = jax.lax.stop_gradient
+        exact = held(image) + (read - held(read))
         return jnp.where(jnp.any(here), exact, read)
 
     def in_source_domain(self, x, y, margin=0.0):

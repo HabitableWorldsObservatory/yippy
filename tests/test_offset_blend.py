@@ -105,6 +105,7 @@ def test_delivered_offset_is_exact(tmp_path, sparse, kind):
     unless the table is full, which has its own images there. A fit passes through every
     ring and every angle, so the weights and the image must have a slope on them, the
     one beside them on one side, and up to them. The axes of a quadrant are angles too.
+    An image grows with the delivered ones, and once.
     """
     table, at = sparse, (1.602, 0.0)
     if kind != "axis":
@@ -129,6 +130,12 @@ def test_delivered_offset_is_exact(tmp_path, sparse, kind):
             there, turned = stored(*there)
         if kind != "axis" or v > 0:  # a source on the axis is on neither side of it
             np.testing.assert_array_equal(_read(table, there), turned)
+
+    def brighter(size):
+        larger = eqx.tree_at(lambda one: one.images, points, size * points.images)
+        return larger.image(*at).data
+
+    np.testing.assert_allclose(jax.jacfwd(brighter)(1.0), image, rtol=1e-12)
 
     @eqx.filter_jit
     def slope(radius, angle, argnum):
