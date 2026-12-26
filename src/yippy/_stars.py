@@ -5,19 +5,11 @@ import interpax
 import jax
 import jax.numpy as jnp
 import numpy as np
-from hwoutils.leaves import as_float_leaf
+from hwoutils.leaves import as_float_leaf, require_increasing
 from jaxtyping import Array
 from optixstuff.grids import Image, PixelGrid
 
 from .sampling import STELLAR_RECONSTRUCTION, density_image
-
-
-class _Cubic(interpax.CubicSpline):
-    """A cubic spline whose arrays are leaves of the module that holds it."""
-
-
-class _Monotone(interpax.PchipInterpolator):
-    """A monotone cubic whose arrays are leaves of the module that holds it."""
 
 
 class StarImages(eqx.Module):
@@ -40,12 +32,10 @@ class StarImages(eqx.Module):
     grid: PixelGrid
     images: Array
     diameters_lod: Array
-    _log: _Cubic | None
-    _linear: _Monotone | None
     _with_point: bool = eqx.field(static=True)
 
     def __init__(self, images, diameters_lod, grid: PixelGrid):
-        """Fit the curves on the host.
+        """Check the samples on the host.
 
         Args:
             images: Delivered images, one for each star, as samples of the intensity
@@ -54,21 +44,17 @@ class StarImages(eqx.Module):
             grid: Pixel grid of the images.
 
         Raises:
-            ValueError: If a sample is not a finite number of light.
+            ValueError: If a sample is invalid or the diameters do not increase.
         """
         dark = images == 0
         if not np.all(np.isfinite(images) & (dark | (images >= np.finfo(float).tiny))):
             raise ValueError("samples must be finite, and zero or a normal number")
         self.grid, self.images = grid, as_float_leaf(images)
-        self.diameters_lod = sizes = as_float_leaf(diameters_lod)
+        self.diameters_lod = as_float_leaf(diameters_lod)
+        sizes = require_increasing("diameters_lod", self.diameters_lod)
+        if sizes.size != len(images) or sizes.size < 2 or sizes[0] < 0:
+            raise ValueError("need at least two nonnegative diameters, one per image")
         self._with_point = bool(sizes[0] == 0)
-        wide = slice(int(self._with_point), None)
-        dark = np.any(dark[wide], axis=0)
-        self._linear = _Monotone(sizes, self.images) if np.any(dark) else None
-        light = jnp.log(jnp.where(dark, 1, self.images[wide]))
-        # A point and one star do not tell a power.
-        lone = self._with_point and sizes.size == 2
-        self._log = None if lone else _Cubic(jnp.log(sizes[wide]), light)
 
     def image(self, diameter_lod) -> Image:
         """Return the image of a centered star, as a density.
@@ -79,16 +65,25 @@ class StarImages(eqx.Module):
         diameters = self.diameters_lod
         knot = jnp.searchsorted(diameters, diameter_lod, side="right") - 1
         knot = jnp.clip(knot, 0, diameters.size - 1)
-        data = self._follow_power(diameter_lod)
-        if self._linear is not None:
+        wide = slice(int(self._with_point), None)
+        images = self.images[wide]
+        dark = jnp.any(images == 0, axis=0)
+        data = self._follow_power(
+            diameter_lod, diameters[wide], jnp.where(dark, 1, images)
+        )
+
+        def with_dark():
             left = jnp.minimum(knot, diameters.size - 2)
             pair = self.images[left], self.images[left + 1]
             low, high = jnp.minimum(*pair), jnp.maximum(*pair)
-            light = self._linear(diameter_lod)
-            # Select and not clip, so that a value on a bound keeps its slope.
+            light = interpax.interp1d(
+                diameter_lod, diameters, self.images, method="monotonic"
+            )
+            # A value on a bound keeps the slope of the curve.
             light = jnp.where(light < low, low, jnp.where(light > high, high, light))
-            dark = jnp.any(self.images[int(self._with_point) :] == 0, axis=0)
-            data = jnp.where(dark, light, data)
+            return jnp.where(dark, light, data)
+
+        data = jax.lax.cond(jnp.any(dark), with_dark, lambda: data)
         # The sample itself at a delivered diameter, with the slopes of the curve, which
         # holds those of the samples too.
         held = jax.lax.stop_gradient
@@ -96,23 +91,28 @@ class StarImages(eqx.Module):
         data = jnp.where(diameters[knot] == diameter_lod, exact, data)
         return density_image(data, self.grid, STELLAR_RECONSTRUCTION)
 
-    def _follow_power(self, diameter_lod):
+    def _follow_power(self, diameter_lod, sizes, images):
         """Return the light of the pixels that no star but a point leaves dark."""
-        smallest = self.diameters_lod[int(self._with_point)]
+        smallest = sizes[0]
         # With one star beside the point no spline goes on from it, and its slope is
         # that of the power.
-        lone = self._log is None
+        lone = sizes.size == 1
         near = diameter_lod <= smallest if lone else diameter_lod < smallest
         data, power = self.images[-1], 2.0
-        if self._log is not None:
-            data = jnp.exp(self._log(jnp.log(jnp.where(near, smallest, diameter_lod))))
+        if not lone:
+            # Every pixel uses the same weights on its log samples.
+            unit = jnp.eye(sizes.size, dtype=sizes.dtype)
+            weights = interpax.Interpolator1D(jnp.log(sizes), unit, method="cubic2")
+            light = jnp.log(images)
+            at = jnp.log(jnp.where(near, smallest, diameter_lod))
+            data = jnp.exp(jnp.tensordot(weights(at), light, 1))
         if not self._with_point:
             return data
         point, star = self.images[:2]
         rise = star - point
-        if self._log is not None:
+        if not lone:
             # The power that meets the spline without a kink.
-            steep = star * self._log(jnp.log(smallest), 1)
+            steep = star * jnp.tensordot(weights(jnp.log(smallest), 1), light, 1)
             power = jnp.clip(steep / jnp.where(rise == 0, 1, rise), 2, 12)
         part = jnp.where(near, diameter_lod / smallest, 1)
         return jnp.where(near, point + rise * part**power, data)

@@ -65,8 +65,9 @@ def test_star_between_diameters():
     Two pixels hold what a mask of sixth order leaves, beside 1e-30 of a point and
     beside nothing of it, and are read as that law. One that a star leaves dark follows
     the monotone cubic of SciPy through its light, which may neither fall below zero
-    beside a dark sample nor lose its slope there. The curves hold the samples, so the
-    slope in a sample itself does not jump at its diameter.
+    beside a dark sample nor lose its slope there. With three positive diameters
+    the log spline is a parabola. Its slope in the middle log sample is the
+    quadratic that is one there and zero at the outer two.
     """
     diameters = np.array([0.0, 0.1, 0.25, 0.5])
 
@@ -85,13 +86,14 @@ def test_star_between_diameters():
     below = np.nextafter(0.1, 0.0)
     for size in (0.03, below, 0.2, 0.4):
         found = read(size)
-        np.testing.assert_allclose(found[0, :2], leak(size), rtol=1e-9)
-        expected = PchipInterpolator(diameters, dark, axis=1)(size)
         np.testing.assert_allclose(
-            found[1:, 1:].ravel(), np.maximum(expected, 0), rtol=1e-12, atol=1e-16
+            found[0, :2], leak(size), rtol=0, atol=ulps(128, leak(size))
         )
+        expected = PchipInterpolator(diameters, dark, axis=1)(size)
+        error = np.abs(found[1:, 1:].ravel() - np.maximum(expected, 0))
+        assert np.all(error <= ulps(16, dark.max(axis=1)))
         assert np.all(found >= 0)
-    for size, image in zip(diameters, images, strict=True):
+    for size, image in zip(diameters, stars.images, strict=True):
         area = stars.grid.pixel_area
         np.testing.assert_array_equal(stars.image(size).data, image / area)
     slope = jax.jit(jax.jacfwd(read))
@@ -99,18 +101,25 @@ def test_star_between_diameters():
         at, beside = slope(size), slope(size + 1e-6)
         np.testing.assert_allclose(at, beside, rtol=1e-3, atol=1e-3)
 
-    @jax.jit
-    @jax.grad
-    def in_samples(images, size):
-        moved = eqx.tree_at(lambda star: star.images, stars, images)
+    def pixel(value, size):
+        changed = stars.images.at[2, 0, 0].set(value)
+        moved = eqx.tree_at(lambda star: star.images, stars, changed)
         return moved.image(size).integrated().data[0, 0]
 
-    at, beside = (in_samples(stars.images, size) for size in (0.25, 0.25 + 1e-6))
-    np.testing.assert_array_equal(at, beside)
+    sizes = np.array([0.25, 0.25 + 1e-6, 0.4])
+    weight = np.log(sizes / 0.1) * np.log(sizes / 0.5)
+    weight /= weight[0]
+    read_pixel = jax.jit(jax.vmap(jax.value_and_grad(pixel), (None, 0)))
+    value, slope = read_pixel(2 * lit[2], sizes)
+    expected = leak(sizes) * 2**weight
+    np.testing.assert_allclose(value, expected, rtol=0, atol=ulps(64, expected.max()))
+    due = weight * expected / (2 * lit[2])
+    np.testing.assert_allclose(slope, due, rtol=0, atol=ulps(64, due.max()))
     # Of one star beside the point the light grows as the square, up to that star.
     two = StarImages(images[:2], diameters[:2], stars.grid)
     slope = jax.jacfwd(lambda size: two.image(size).integrated().data)(0.1)
-    np.testing.assert_allclose(slope[0, 0], 2 * (lit[1] - lit[0]) / 0.1, rtol=1e-12)
+    due = 2 * (lit[1] - lit[0]) / 0.1
+    np.testing.assert_allclose(slope[0, 0], due, rtol=0, atol=ulps(8, due))
 
 
 def test_a_line_on_both_sides_of_the_axis_says_what_it_leaves_out():
