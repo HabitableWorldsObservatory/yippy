@@ -249,3 +249,8 @@ def test_ayo_columns_and_the_contrast_floor(optic, synthetic_2d, tmp_path):
     np.testing.assert_allclose(plain[:, 2], plain[:, 1] / 30, rtol=1e-15)
     np.testing.assert_allclose(plain[:, 3], throughput, rtol=2e-3)
     np.testing.assert_array_equal(floored[:, 1], [1e-8, 1e-8])
+
+
+def test_iwa_is_independent_of_sample_order():
+    """With two points the interpolant is a line with a unique crossing."""
+    assert _inner_working_angle(np.array([3.0, 0.0]), np.array([1.0, 0.0])) == 1.5

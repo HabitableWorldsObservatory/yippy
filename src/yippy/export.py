@@ -200,6 +200,9 @@ def _inner_working_angle(separations, throughput):
     It is the first separation if the throughput is that large there already. The angle
     then lies at that separation or closer in.
     """
+    order = np.argsort(separations)
+    separations = np.asarray(separations)[order]
+    throughput = np.asarray(throughput)[order]
     half = np.max(throughput) / 2
     right = int(np.argmax(throughput >= half))
     if right == 0 or throughput[right] == half:
