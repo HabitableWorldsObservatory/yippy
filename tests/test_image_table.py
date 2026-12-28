@@ -123,11 +123,13 @@ def test_star_between_diameters():
 
 
 def test_a_line_on_both_sides_of_the_axis_says_what_it_leaves_out():
-    """Fails if images that were delivered at x < 0 are dropped without a word."""
+    """Fails if images at x < 0 are dropped without a word, or extend the table."""
     images = np.ones((3, 8, 8))
-    line = np.array([[-1.0, 0.0], [0.0, 0.0], [1.0, 0.0]])
+    line = np.array([[-2.0, 0.0], [0.0, 0.0], [1.0, 0.0]])
     with pytest.warns(UserWarning, match="left out"):
-        PointImages(images, line, PixelGrid.focal(8, 0.25, cf.FRAME))
+        points = PointImages(images, line, PixelGrid.focal(8, 0.25, cf.FRAME))
+    placed = points.in_source_domain(np.array([-0.9, 1.1]), 0.0)
+    np.testing.assert_array_equal(placed, [True, False])
 
 
 def test_a_rounding_beside_an_offset_cuts_nothing(table_2d):

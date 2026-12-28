@@ -375,6 +375,15 @@ def test_one_wavelength_and_scaling(table_1d, tmp_path):
         alone.columns(jnp.zeros(2), 0.1 * LOD, NODE, grid, Wavefront((), []))
 
 
+def test_a_line_at_negative_x_is_exported_from_its_mirror_images(tmp_path):
+    """Fails if a table that is read at x > 0 is exported at the places of its file."""
+    table = cf.write_closed_form(
+        tmp_path, (-2.0, -1.0), npix=32, diameters_lod=(0, 0.05)
+    )
+    _, _, offsets = _images(TableOptics(table), 500.0, None)
+    np.testing.assert_array_equal(offsets, [1.0, 2.0])
+
+
 def test_average_in_another_band(tmp_path, optic):
     """Fails if a band average is refused outside its own band or placed off center.
 

@@ -79,6 +79,8 @@ def complete_layout(images, offsets, grid):
                 UserWarning,
                 stacklevel=4,
             )
+            read = offsets[:, 0] >= 0
+            offsets, images = offsets[read], images[read]
         layout = LayoutKind.RADIAL
     elif np.min(offsets) >= 0:
         layout = LayoutKind.QUARTER

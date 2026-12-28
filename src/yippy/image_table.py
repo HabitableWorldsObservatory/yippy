@@ -70,7 +70,8 @@ class ImageTable(eqx.Module):
         stars: The images of centered stars, by diameter.
         sky: Transmission of an even sky on its own grid.
         band: Wavelengths of a flat average, or None for images of one wavelength.
-        offsets_xy_lod: Places of the delivered images of points, shape (N, 2).
+        offsets_xy_lod: Places of the images of points that are read, shape (N, 2). A
+            table along x has them at x >= 0, with its images mirrored where needed.
         header: What offax_psf.fits says: the frame, the pupil, the design.
         name: Name of the folder of the package.
         interpolation_info: Which reader the points have, and why.
@@ -109,10 +110,12 @@ class ImageTable(eqx.Module):
         stellar_grid = headers.stellar_intensity.pixel_grid()
         self.sky = sky_transmission_image(package)
         self._check_files(headers, (grid, stellar_grid, self.sky.grid), delivery)
-        self.offsets_xy_lod = HostTable(package.offsets_xy_lod, dtype=np.float64)
         self.points = reader or PointImages(
             package.offaxis_psfs, package.offsets_xy_lod, grid, self.sky
         )
+        radial = getattr(self.points, "layout", None) == LayoutKind.RADIAL
+        places = self.points.offsets if radial else package.offsets_xy_lod
+        self.offsets_xy_lod = HostTable(places, dtype=np.float64)
         try:
             self.stars = StarImages(
                 package.stellar_intensity, package.stellar_diameters_lod, stellar_grid

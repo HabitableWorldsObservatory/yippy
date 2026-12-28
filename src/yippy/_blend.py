@@ -229,9 +229,6 @@ def _find_rings(offsets, layout):
     """Return the offsets of each ring as indices, and the radii of the rings."""
     radii = np.hypot(*offsets.T)
     order = np.argsort(radii, kind="stable")
-    if layout == LayoutKind.RADIAL and np.any(offsets[:, 0] >= 0):
-        # A source in any direction is read from +x.
-        order = order[offsets[order, 0] >= 0]
     jump = np.diff(radii[order]) > _RING_TOL * (1 + radii[order][1:])
     rings = np.split(order, np.flatnonzero(jump) + 1)
     if layout == LayoutKind.RADIAL:
