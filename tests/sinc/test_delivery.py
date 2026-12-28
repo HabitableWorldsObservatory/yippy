@@ -300,13 +300,19 @@ def test_independent_checks(tmp_path):
 
 
 def test_auto_fallback(tmp_path):
-    """Fails if auto ignores its allowlist or mixes branches."""
+    """Fails if auto ignores its allowlist or mixes branches, or does not say so.
+
+    Every read that fell back says that it did, whether the reader refused the whole
+    table or one place. A pixel that is no number refuses the image.
+    """
     m = write_delivery(tmp_path, full=True)
     _, backend, info = route_interpolation(tmp_path, "auto")
     assert info.effective == "sinc"
     result = backend.create_psfs_with_info(jnp.array([0.07, 0.2, np.nan]), jnp.zeros(3))
     np.testing.assert_array_equal(result.selected_backend, [1, 0, 1])
     np.testing.assert_array_equal(result.accepted, [True, True, False])
+    fell_back = np.asarray(result.reason_bits) & int(Reason.FALLBACK_USED) != 0
+    np.testing.assert_array_equal(fell_back, [False, True, False])
     assert int(result.reason_bits[1]) & int(Reason.OUTSIDE_DOMAIN)
     small_memory = SincOptions(memory=sc.MemoryBudget(1, 1, 1, 1))
     _, _, memory_info = route_interpolation(tmp_path, "auto", small_memory)
@@ -318,7 +324,20 @@ def test_auto_fallback(tmp_path):
     _, fallback, info = route_interpolation(tmp_path, "auto")
     assert info.effective == "blend"
     assert "NYQUIST_FAIL" in info.reasons
-    assert fallback.create_psf_with_info(0.0, 0.0).status == Status.FALLBACK
+    read = fallback.create_psf_with_info(0.0, 0.0)
+    assert read.accepted and read.status == Status.FALLBACK and not read.sampling_ok
+    assert int(read.reason_bits) & int(Reason.FALLBACK_USED)
+    assert int(read.reason_bits) & int(Reason.NYQUIST_FAIL)
+    lost = fallback.create_psf_with_info(np.nan, 0.0)
+    assert not lost.accepted and lost.status == Status.REFUSED
+    assert int(lost.reason_bits) & int(Reason.NONFINITE_QUERY)
+    damaged = eqx.tree_at(
+        lambda b: b.blend_nodes,
+        fallback,
+        replace_fn=lambda nodes: nodes.at[:, 1, 2].set(jnp.nan),
+    )
+    refused = damaged.create_psf_with_info(0.0, 0.0)
+    assert not refused.accepted and np.all(np.isnan(refused.intensity))
     with pytest.raises(sc.AdmissionRefused):
         route_interpolation(tmp_path, "sinc")
 

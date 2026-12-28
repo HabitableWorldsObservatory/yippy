@@ -260,6 +260,20 @@ def test_an_optic_without_a_band_must_be_given_its_diameter(tmp_path):
 
 
 @pytest.mark.slow(reason="writing a package asks an optic for hundreds of images")
+def test_a_mirror_larger_than_its_disk_is_refused(tmp_path):
+    """Fails if a square whose diameter is its side becomes a disk of that width.
+
+    The disk has pi / 4 of the area, so a reader would lose 21 percent of the light.
+    """
+
+    class Square(ClearPupil):
+        diameter_m: float = D
+        open_share: float = 4 / np.pi
+
+    with pytest.raises(ValueError, match=r"1\.273 times the area"):
+        write_optics(tmp_path, Square(), BAND, 6.0, 5 * MAS)
+
+
 @pytest.mark.slow(reason="writing a package asks an optic for hundreds of images")
 def test_the_sky_error_is_that_of_the_written_pixels(tmp_path):
     """The header has to say how far the sky in the file is from that of the optic.

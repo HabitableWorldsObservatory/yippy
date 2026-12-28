@@ -54,6 +54,9 @@ larger: by up to 1.3 times on the optics of the tests."""
 _SHARES = (0.3, 0.7)
 """Where between two rings the reader is checked, in distance and in angle."""
 
+_LARGEST_SHARE = 1.05  # tol: physical, the sampled edge of a clear pupil
+"""Largest open share of a mirror that is taken for a whole disk."""
+
 _MOST_IMAGES = 1500
 """Most sources that a table gets before the writer gives up."""
 
@@ -562,7 +565,8 @@ def write_optics(
             image, for a star over the peak of its image, and for the sky in
             transmission.
         diameter_m: Diameter of the pupil, for an optic that takes any wavelength.
-            Otherwise it is found from the optic.
+            Otherwise it is found from the optic. It is that of the circle around the
+            mirror, for a square its diagonal.
         inscribed_diameter_m: Inscribed diameter of the pupil, for the header. The
             mirror area does not follow from it. The diameter if not given.
         obscured: Share of the disk of ``diameter_m`` that is not open, from which the
@@ -574,7 +578,8 @@ def write_optics(
 
     Raises:
         ValueError: If the optic refuses the band, cannot place a source within the
-            reach, or cannot be read from a table within ``error``.
+            reach, or cannot be read from a table within ``error``. Also if the mirror
+            is larger than the disk of its ``diameter_m``, as a square on its side is.
     """
     require_float64("write_optics")
     if not (reach_lod >= 1 and star_arcsec > 0 and 0 < error < 0.5):
@@ -583,7 +588,13 @@ def write_optics(
     diameter_m = diameter_m or _diameter_m(optics, band)
     center = band.center_nm
     if obscured is None and (share := optics.open_share) is not None:
-        # A sampled edge of a clear pupil may give a share a little above one.
+        if share > _LARGEST_SHARE:
+            raise ValueError(
+                f"the mirror has {float(share):.3f} times the area of a disk of its "
+                f"diameter_m, {diameter_m:g} m. The diameter of a package is that of "
+                "the circle around the mirror, for a square its diagonal: draw the "
+                "optic on that circle"
+            )
         obscured = max(1.0 - float(share), 0.0)
     lod = float(lambda_d_to_arcsec(1.0, center, diameter_m))
     step_lod = _STEP * band.low_nm / center
