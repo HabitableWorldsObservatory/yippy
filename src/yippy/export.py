@@ -72,15 +72,15 @@ def _images(optics, wavelength_nm, separations_lod):
     """The grid of the images and the default separations of an optic."""
     lod = optics.lod_arcsec(wavelength_nm)
     if isinstance(optics, TableOptics):
-        # Offsets and pixels of a plane count in reference wavelengths.
-        grid = optics.table.grid.to_arcsec(wavelength_nm * optics._scale)
-        sky = optics.table.sky.grid.to_arcsec(wavelength_nm * optics._scale)
+        plane_nm = optics._plane_nm(wavelength_nm)
+        grid = optics.table.grid.to_arcsec(plane_nm)
+        sky = optics.table.sky.grid.to_arcsec(plane_nm)
         if separations_lod is None:
             x, y = optics.table.offsets_xy_lod.values.T
             half = (min(grid.shape) - 1) / 2 * optics.table.grid.step
             cut = y == y[np.argmin(np.abs(y))]
             placed = (x >= optics._first_offsets[0]) & (x <= half)
-            separations_lod = np.unique(x[cut & placed]) * optics._scale
+            separations_lod = np.unique(x[cut & placed]) * (plane_nm / wavelength_nm)
     elif separations_lod is None:
         raise ValueError("give separations_lod for an optic that is not a table")
     separations = np.asarray(separations_lod, dtype=float)
@@ -118,8 +118,9 @@ def _measure(
     if diameter_arcsec is None:
         diameter_arcsec = 0.0
         if isinstance(optics, TableOptics):
-            smallest = np.asarray(optics.table.stars.diameters_lod).min()
-            diameter_arcsec = float(smallest) * lod * optics._scale
+            smallest = float(np.min(optics.table.stars.diameters_lod))
+            plane_nm = optics._plane_nm(wavelength_nm)
+            diameter_arcsec = smallest * optics.lod_arcsec(plane_nm)
     nodes = np.array([wavelength_nm])
 
     x, y = (np.asarray(axis) / lod for axis in grid.coordinates())
@@ -399,12 +400,6 @@ def export_ayo_csv(
             separation_max_lod + 1e-9 * separation_step_lod,
             separation_step_lod,
         )
-        if isinstance(optics, TableOptics):
-            grid = optics.table.grid
-            half = (min(grid.shape) - 1) / 2 * grid.step
-            end = min(half, optics.table.offsets_xy_lod[:, 0].max()) * optics._scale
-            placed = separations_lod >= optics._first_offsets[0] * optics._scale
-            separations_lod = separations_lod[placed & (separations_lod <= end)]
     separations, curves, *_ = _measure(
         optics,
         wavelength_nm,

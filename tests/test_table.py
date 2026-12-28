@@ -412,6 +412,11 @@ def test_average_in_another_band(tmp_path, optic):
     )
     assert here.cutoff == own.lattice(grid).cutoff == pytest.approx(1 / (0.92 * LOD))
     assert there.cutoff == pytest.approx(1 / (scale * 0.92 * LOD))
+    # An export at 515 nm finds sources and samples where they are for 500 nm.
+    pixels, _, offsets = _images(own, 515.0, None)
+    due = np.array(cf.OFFSETS_LOD) * 500 / 515
+    np.testing.assert_array_max_ulp(offsets, due, maxulp=2)
+    assert pixels.step == pytest.approx(table.grid.step * LOD)
     said = "430 to 570 nm is a band 28 percent wide.*over 21.4 percent.*up to 26.7:"
     with pytest.raises(ValueError, match=said):
         TableOptics(table, band=Band(430.0, 570.0))

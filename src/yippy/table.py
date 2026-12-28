@@ -196,7 +196,7 @@ class TableOptics(AbstractOptics):
         self.support = self._reach()
         self._sky = average_sky(table.sky, getattr(table.points, "layout", None))
         native = self._place_cells()
-        self._grid = native.to_arcsec(self._placed_nm or self.band.low_nm * self._scale)
+        self._grid = native.to_arcsec(self._plane_nm(self.band.low_nm))
         # One image for all wavelengths is what the points can be gathered from.
         if self._placed_nm is None:
             self._own = None
@@ -214,15 +214,16 @@ class TableOptics(AbstractOptics):
         """
         return TableOptics(self.table, band=band, _own=self._own)
 
+    def _plane_nm(self, wavelength_nm: float) -> float:
+        """Return the wavelength in whose lambda/D the images are, for light of one."""
+        return self._placed_nm or wavelength_nm * self._scale
+
     def _reach(self) -> Support:
         """Four lambda/D, or half a delivered image's half-width if that is less."""
         grid = self.table.grid
         radius = min(4.0, min(grid.shape) * grid.step / 4)
         return Support(
-            radius
-            * grid.frame.lod_to_arcsec(
-                self._placed_nm or self.band.high_nm * self._scale
-            ),
+            radius * grid.frame.lod_to_arcsec(self._plane_nm(self.band.high_nm)),
             f"{radius:g} lambda/D. The delivered images may end far from the source.",
         )
 
