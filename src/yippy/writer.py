@@ -38,14 +38,17 @@ def yip_header(
 
     Args:
         grid: Native focal grid in lambda/D with a circumscribed frame; it sets D,
-            PIXSCALE, LAMBDA, XCENTER and YCENTER.
+            PIXSCALE, LAMBDA, XCENTER and YCENTER. D is the diameter of the circle
+            around the mirror: for a square its diagonal, so lengths in lambda over
+            the side are multiplied by sqrt(2).
         design: Optical design name (DESIGN); omitted from the header when None.
         inscribed_diameter_m: Inscribed telescope diameter in m (D_INSC).
         pupil_id: Name of the pupil prescription the tables were computed with
             (PUPIL_ID); a non-empty string, omitted from the header when None.
         low_nm: Shortest bandpass wavelength in nm (MINLAM).
         high_nm: Longest bandpass wavelength in nm (MAXLAM).
-        obscured: Obscured aperture-area fraction (OBSCURED).
+        obscured: Obscured aperture-area fraction (OBSCURED), of the disk of diameter
+            D: 1 - 2 / pi for a full square.
         jitter_mas: RMS jitter per axis in mas (JITTER).
         n_wavelengths: Number of wavelength samples (N_LAM).
         n_pointings: Number of stellar samples (N_STAR).
