@@ -166,14 +166,17 @@ What its readings are worth, from coronagraphs with a closed form:
 
 ```python notest
 from optixstuff.spectral import Band
+from optixstuff.toy_optics import ToyCoronagraph
 from yippy import write_optics
 
+band = Band(525.0, 575.0)
+example = ToyCoronagraph(band, diameter_m=6.0, period_arcsec=0.25)
 write_optics(
     "my_yip",
-    optics,               # any AbstractOptics
-    Band(525.0, 575.0),   # nm, inside the optic's band
-    reach_lod=32.0,       # farthest source, lambda/D of the center of the band
-    star_arcsec=0.01,     # largest diameter of a star
+    example,
+    band,
+    reach_lod=8.0,       # farthest source, lambda/D of the center of the band
+    star_arcsec=0.005,   # largest diameter of a star
 )
 ```
 
@@ -212,7 +215,7 @@ from yippy import open_yip
 from yippy.export import export_ayo_csv, export_exosims
 from yippy.table import TableOptics
 
-table = TableOptics(open_yip("path/to/package").prepare())
+table = TableOptics(open_yip("eac1_aavc_2d").prepare())
 export_exosims(table, output_dir="exosims")
 export_ayo_csv(table, "output.csv", ppf=30.0)
 ```

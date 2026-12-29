@@ -50,7 +50,8 @@ built on one of these YIPs:
 
 ## Sampling
 
-YIP names end with a sampling-regime suffix:
+Read `yip_info(name).sampling` for the sampling regime. Some names, such as
+`usort_offaxis_ovc`, omit the suffix.
 
 - `_1d` -- radially-symmetric sampling. The PSF cube is indexed by radial
   separation; lighter weight, suitable for back-of-envelope yield work.
@@ -85,7 +86,7 @@ table = open_yip(path).prepare()
 
 The first call downloads and unpacks the archive into the pooch cache
 (roughly 30 MB per 1D YIP, ~75 MB for the 2D AAVC). Subsequent calls hit
-the cache and are instantaneous.
+the cache and still verify the archive digest.
 
 ## Cache location
 
