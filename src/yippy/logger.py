@@ -71,7 +71,7 @@ class ColorFormatter(logging.Formatter):
 logger = logging.getLogger(lib_name)
 logger.addHandler(logging.NullHandler())
 
-# Optional handlers for applications that use the original log formats.
+# Optional handlers for console and file output.
 shell_handler = logging.StreamHandler()
 file_handler = logging.FileHandler("debug.log", delay=True)
 

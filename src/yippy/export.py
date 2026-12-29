@@ -268,7 +268,8 @@ def export_exosims(
 
     Raises:
         ValueError: The units are unsupported, the optic has no image of a source at
-            a separation, or the stellar leakage is not positive there.
+            a separation, the stellar leakage is not positive there, or the
+            optic does not give the open fraction of the pupil.
     """
     if units.upper() not in ("LAMBDA/D", "ARCSEC"):
         raise ValueError("units must be 'LAMBDA/D' or 'arcsec'")

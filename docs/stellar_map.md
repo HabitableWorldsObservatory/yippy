@@ -51,8 +51,15 @@ sampled about twice as finely as it needs to be.
 Use a package whose diameter samples bracket your star in lambda/D. Between two
 diameters the light of a pixel follows a cubic spline through its logarithm over the
 logarithm of the diameter, which holds a leak that grows as a power of the diameter, or a
-monotone cubic where a sample is zero. `TableOptics` marks a star that it has no image
-for, also one far from the axis whose equal centered star would be too large.
+monotone cubic where a sample is zero.
+
+For diameter `d` and distance `p` from the axis, both in lambda/D, `TableOptics`
+uses the centered diameter `s = sqrt(d^2 + 8 p^2)`. It marks the image as unknown
+if `s` is below the smallest delivered diameter. Above the largest diameter it
+uses seven point images if the nearest edge of the disk is at or beyond the
+first nonzero offset. The center has weight 1/4 and each of six surrounding
+points has weight 1/8. A disk that comes closer in this case gives an unknown
+image. For native point reads the whole disk must fit inside the source domain.
 
 `TableOptics.columns` samples the intensity at the points of the grid that it is given:
 on the grid of a detector, at finer points if the detector asks for them, and the

@@ -40,9 +40,7 @@ from .format import (
 )
 
 #: Interpolation residual accepted at each interior check, as a fraction of the
-#: direct local peak. A rehearsal delivery of a public coronagraph design read
-#: 1.4e-6 at worst, so this level leaves a factor of about seven of headroom
-#: while sitting five orders below the blend reader on the same checks.
+#: direct local peak.
 ACCEPTANCE_LEVEL = 1e-5
 
 #: Default number of interior checks that ``plan`` spreads over radius.
@@ -416,9 +414,9 @@ def plan(
 
     Spacing comes from the 0.76 kernel occupancy limit, the node count per axis
     is ceil(limit / h) + 16, interior checks are ``check_count`` off-node
-    positions spread over the served radius (or the 4 by 4 cell layout of the
-    designer request, which needs a box), and mirror checks use eight bases that
-    include the outer-edge nodes.
+    positions spread over the served radius. The alternative 4 by 4 layout
+    needs a box. By default mirror checks use eight bases including the
+    outer-edge nodes.
 
     Args:
         lambda0_m: Reference wavelength in meters.

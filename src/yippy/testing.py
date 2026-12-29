@@ -48,7 +48,7 @@ def write_synthetic_yip(
     The caller supplies all radiometry, source coordinates and diameters.
 
     Args:
-        path: Output file path for the YIP FITS file.
+        path: Package folder in which to write the five FITS files.
         grid: Native image pixel grid shared by the PSF products.
         offsets_xy_lod: Off-axis source positions (x, y) in lambda/D, one row
             per PSF in ``psfs``.
@@ -66,7 +66,7 @@ def write_synthetic_yip(
             ``stellar`` carries a callable.
 
     Returns:
-        Whatever ``write_yip`` returns for the written file.
+        The package folder.
     """
     diameters, intensity = stellar
     if callable(intensity):

@@ -28,9 +28,14 @@ pip install yippy
 
 ## Quick start
 
-A package holds images of points, of centered stars and of an even sky, in lambda/D.
-`TableOptics` makes an optic of it, which every detector and camera of the suite reads.
-Enable 64-bit JAX first.
+A package holds images of points, centered stars and an even sky. Its angular unit
+is lambda/D, the reference wavelength (`LAMBDA`) divided by the circumscribed
+pupil diameter (`D`). `TableOptics` turns the package into an optic, a model that
+gives the image of a source on a specified grid. [optixstuff](https://optixstuff.readthedocs.io/en/latest/)
+provides the grid and the interface that cameras use to read the model.
+
+Enable 64-bit JAX first. If the catalog name is not a local path, `open_yip`
+downloads and caches the archive on first use.
 
 ```python
 import jax
@@ -44,14 +49,20 @@ from yippy.table import TableOptics
 
 optics = TableOptics(open_yip("eac1_aavc_2d").prepare())  # or the path of a folder
 
-lod = optics.lod_arcsec(1000.0)  # one lambda/D in arcsec
+nodes = np.array([optics.band.center_nm])  # nm
+lod = optics.lod_arcsec(nodes[0])  # one lambda/D in arcsec
 grid = PixelGrid.regular((128, 128), 0.5 * lod, "arcsec")
-nodes = np.array([1000.0])  # nm
 
 planet = optics.columns([5.0 * lod, 2.0 * lod], None, nodes, grid)  # a point
 star = optics.columns([0.0, 0.0], 0.01 * lod, nodes, grid)  # a star with a diameter
 sky = optics.uniform(np.array([1.0]), nodes, grid)  # light per steradian, everywhere
 ```
+
+`columns` takes an `(x, y)` offset in arcsec, a stellar diameter in arcsec
+(`None` for a point), wavelengths in nm and the output grid. The example uses
+the center of `optics.band`. By default this is the package band (`MINLAM` to
+`MAXLAM`) or its single wavelength. A node outside `optics.band` raises
+`no table for wavelength node`.
 
 `planet.data` is the share of the light that arrives on the pupil, per square arcsec.
 `planet.status` marks samples that the package says nothing about, with the words of
@@ -78,7 +89,14 @@ package.source.path, package.source.digest
 
 A changed date on a file triggers a check of its content, and a replaced file needs a
 fresh `open_yip`. `yippy.write_yip(destination, package)` copies the products. It also
-accepts measured arrays with their grids or headers.
+accepts measured arrays with their grids or headers. A five-file write cannot
+replace a sinc delivery. It raises `RuntimeError` if another writer holds the
+folder lock. Copy a delivery to a new or empty folder.
+
+Use `open_yip(path, filenames={"offaxis_psfs": "points.fits"})` to override a
+native product filename. `yippy.writer.yip_header` builds FITS cards from a grid
+and optical metadata. `yippy.testing.write_synthetic_yip` writes a test package
+from supplied arrays.
 
 `package.prepare()` returns an `ImageTable`, what an optic needs and no more, in
 lambda/D on the package's own pixels:
@@ -92,9 +110,29 @@ table.stars.image(0.01).data  # a centered star with a diameter of 0.01 lambda/D
 table.sky.data, table.band, table.grid, table.header
 ```
 
-It refuses files that do not belong together: other frames or pixels, bands or pupil
-names that contradict each other, samples that are not points of the intensity
-(`SAMPKIND`), and pixels that undersample it.
+Beyond the farthest offset, `table.points.image` reads the outer ring in the
+same direction without marking the result. Check `table.points.in_source_domain(x, y)`
+first. For a two-dimensional table the domain ends at the polygon enclosing the
+offsets, which can lie inside that ring.
+
+For a sinc delivery, `table.points` is a `DeliveryBackend`. Use `create_psf` for
+an image, `create_psf_with_info` for a read with status or `create_psfs_with_info`
+for a batch of paired x and y vectors. For either kind of table,
+`table.read_point(x, y)` takes coordinates in lambda/D and returns an image,
+a flag saying whether the source has a place, and the image bounds. A refused
+read gives a zero image and a false flag.
+
+`prepare()` refuses conflicting frames or pupil names and grids that undersample
+the pupil cutoff. A `PUPIL_ID` card must be a nonempty string. Native point and stellar
+images must share a pixel grid. Their band limits must agree and both must hold
+point samples (`SAMPKIND`). The off-axis images must be square. Stellar images
+need at least two increasing, nonnegative diameters. Each intensity must be zero
+or a finite positive normal number in double precision.
+
+Native offsets cannot vary along y alone. A radial table must lie on the x axis.
+If it spans both signs of x, yippy warns and keeps only x >= 0. Images that
+yippy mirrors must have the optical axis at the center of the stamp.
+
 `yippy.lod_inscribed_to_circumscribed(separation_lod, frame, diameter_inscribed_m)`
 converts offsets measured in lambda/D of the inscribed diameter.
 
@@ -108,7 +146,11 @@ angle to angle, and from ring to ring in the direction of the source. The shapes
 mixed with the same shares, each divided by its own light. A mask may thus cut in
 farther along one axis than along the other, or on one side alone. Where the map does
 not show the change of the light, a monotone curve through the totals of the images is
-used. `yippy._blend.OffsetBlend` has the conditions and what it cannot do.
+used. The map must cover the path and its change must agree in sign and within
+a factor of two in magnitude with the change in light. A stop in the last focal
+plane cuts the image. Within 0.5 lambda/D of its edge the reader can give
+30 percent too much light inside and 80 percent too little outside. On a square
+grid the nearest image on a ring may sample a different side of an asymmetric mask.
 
 For an error of 1 percent in the light within 0.7 lambda/D of a source, deliver
 offsets
@@ -131,7 +173,19 @@ be averaged over the circle.
 
 ## A package as an optic
 
-`TableOptics` puts a package behind the contract `optixstuff.optics.AbstractOptics`.
+`TableOptics` implements `optixstuff.optics.AbstractOptics`, the interface for
+reading images from an optic. It requires an arcsec output grid and refuses an
+added wavefront. Construction fails if no centered square of native points fits
+inside the usable source region of a native table. For extended light, `lattice`
+requires a spacing of at most 0.375 lambda/D at the shortest wavelength used
+for sampling. When `apply` must sum individual images, as on a different lattice,
+it accepts at most 4096 point reads. Each wavelength counts separately if the
+image scale varies with wavelength.
+
+To use another band, import `Band` from `optixstuff.spectral` and pass its limits
+in nm, as in `optics = TableOptics(table, band=Band(700.0, 790.0))`.
+`optics.with_band(Band(790.0, 870.0))` reuses the table for the next interval.
+
 What its readings are worth, from coronagraphs with a closed form:
 
 - **How wide a band may be.** The images of the public packages are averages over 10 percent
@@ -148,16 +202,22 @@ What its readings are worth, from coronagraphs with a closed form:
   at 2.5 lambda/D, 1.16 and 0.69 at 3, and right from 4 outward. The starlight
   beyond 3 lambda/D is 0.4 to 4 (blue) and 0.5 to 0.8 (red) of the truth, by the place
   and the Lyot stop.
-- **A star beside the axis** is read from the images of centered stars. In two public
-  packages its mean leak is 1.5 to 3.3 times that of the images at the first offsets.
+- **A star beside the axis** uses a centered star of equal mean square distance
+  from the axis when its equivalent diameter is in range. Larger equivalent
+  diameters can use a weighted mean of seven point images. In two public
+  packages the mean leak of the centered model is 1.5 to 3.3 times that of
+  the images at the first offsets.
 - **A point nearer than 0.3 lambda/D to the axis** is bright in `eac1_aavc_2d` only at the
   edge of its image, 35 lambda/D out. Read between the samples, that light rings by up
   to 1e-8 per square lambda/D in the dark zone, where the file has 1e-12 to 1e-9. A
-  star is read from the images of stars, which do not ring.
-- **An even sky** is the delivered map. The part of it that changes sign through the
-  center scatters by 3 percent in the public packages, in patches of one lambda/D, as
-  an average over about 1000 random skies would. That is an inference, and no header
-  says how a map was made.
+  star read from the centered stellar images avoids this ringing.
+- **An even sky** uses the sky map averaged over angle for native offsets
+  along one axis. For a native quadrant with a centered sky grid, yippy averages
+  the four reflections, including the original. This cancels the part that
+  changes sign through the center. In the public maps that part scatters by
+  3 percent in patches of one lambda/D. The headers do not say how the maps
+  were made. Other layouts and delivery backends use the map without symmetry
+  averaging. All use a cubic spline.
 
 ## A package from an optic
 
@@ -180,17 +240,31 @@ write_optics(
 )
 ```
 
-It asks the optic only for `columns`, `uniform` and `lattice`. The offsets, pixels and
-diameters follow from `error` (0.02 unless given): the largest error of the reader for
-a source over the largest peak of an image, for a star over the peak of its image, and
-for the sky in transmission. It checks between the offsets with the reader itself,
+Enable 64-bit JAX. The writer uses `columns`, `uniform` and `lattice`.
+Give the circumscribed pupil diameter in meters as `diameter_m` if the optic
+accepts any wavelength. `inscribed_diameter_m` defaults to the same diameter.
+`obscured` is the fraction of the circumscribed disk that is blocked. If omitted,
+the writer reads `optics.open_share`. It rejects a share above 1.05 and omits
+`OBSCURED` if the share is unknown. `OPTDIG` covers the whole optic.
+
+The writer requires `reach_lod >= 1`, `star_arcsec > 0` and `0 < error < 0.5`.
+If the writer reports that the wavelengths are too few for the band, narrow
+the band. Reduce the reach or stellar diameter if the optic cannot place a
+source. Increase `error` if refining the offsets cannot meet the requested accuracy.
+
+The offsets, pixels and diameters follow from `error` (default 0.02). For a point
+the writer divides the largest error by the largest image peak. For a star it
+uses the peak of that star's image. For the sky it measures the error in
+transmission. It checks between the offsets with the reader itself,
 reads the finished package back through `TableOptics`, and refuses if it is beyond
 the error. The errors are bounds at the places that it checked; elsewhere the reader
 was within them on the optics of the tests.
 
-A live optic is slow at this, and nothing is printed on the way. Every image is a
-propagation for each wavelength, and a vortex on 128 pupil samples needs 70 images out to
-14 lambda/D. So expect minutes. A smaller `reach_lod` or a larger `error` needs fewer images.
+A live optic propagates each image at each wavelength. A smaller `reach_lod` or
+a larger `error` can reduce the number of images. Each refinement round logs
+the image count and worst error at INFO on `yippy.from_optics`. In a script
+without logging handlers, use `import logging` and `logging.basicConfig(level=logging.INFO)`
+before the write to see the messages.
 
 - **Layout.** An optic that looks the same mirrored left to right and top to bottom
   gets a quadrant, any other a full table. One
@@ -220,6 +294,16 @@ export_exosims(table, output_dir="exosims")
 export_ayo_csv(table, "output.csv", ppf=30.0)
 ```
 
+Both exports take `separations_lod` in lambda/D, `wavelength_nm` (default band
+center), `aperture_radius_lod` (default 0.7) and `stellar_diameter_arcsec`
+(default smallest delivered diameter for a table, zero otherwise).
+`export_exosims` requires the open fraction of the pupil. For a table this
+requires `OBSCURED` in `offax_psf.fits`. Set `name` for the system in `specs.json`
+and `units` to `"LAMBDA/D"` (default) or `"arcsec"` for separations and the
+corresponding squared units for aperture areas. Without explicit separations,
+`export_ayo_csv` uses `separation_min_lod`, `separation_max_lod` and
+`separation_step_lod` (0.125, 32 and 0.25 lambda/D).
+
 At each separation the throughput is the light of a point at `(separation, 0)` inside a
 circle of 0.7 lambda/D, the raw contrast is the light of a centered star inside that
 circle, averaged over position angle, over the throughput, and the sky transmission is
@@ -242,9 +326,8 @@ package = open_yip("eac1_aavc_2d")  # Download and cache the catalog entry.
 table = package.prepare()
 ```
 
-The catalog is currently minimal. Long-term YIP hosting will be provided
-by ExEP, and only a handful of reference YIPs from the Coronagraph Design
-Survey are shipped here: `eac1_aavc_2d` (the default coronagraph of
+The catalog includes reference YIPs from the Coronagraph Design Survey.
+They include `eac1_aavc_2d` (the default coronagraph of
 pyEDITH), `eac1_optimal_order_6_1d`, and `usort_offaxis_ovc` (an off-axis
 vortex coronagraph design study). For production work or YIPs outside this set, manage your
 own YIP paths and load them with `open_yip(path)`.
@@ -306,11 +389,13 @@ package = open_yip("delivery", product_id="mono-000")
 optics = TableOptics(package.prepare(interpolation="sinc"))
 ```
 
-`blend` is the default. `auto` records its
-construction decision in the frozen `interpolation_info` record of the table. It can use
-blend for supported sampling refusals on full signed grids. Quadrant deliveries
-require validated reflection evidence and midpoint detector geometry; they have
-no blend fallback. Explicit `blend` rejects these deliveries.
+`prepare()` defaults to `blend`, which rejects quadrant deliveries. Pass
+`interpolation="sinc"` or `interpolation="auto"` for a quadrant. The optical
+axis must be at the detector midpoint and independent images must confirm
+the declared mirror symmetries. There is no fallback for a quadrant.
+On a full signed grid, `auto` can use blend if, for example, the spacing is
+too coarse for sinc or the memory budget is too small. The table records
+the choice and reasons in `interpolation_info`.
 
 For `sinc-delivery-0.1`, FITS `PIXSCALE` with an empty or absent comment uses
 the schema unit, lambda0/D per pixel, and is compared numerically with the
@@ -318,10 +403,12 @@ manifest. Explicit lambda/D or lod units also use that frame; recognized arcsec,
 mas, deg or rad units are converted before comparison. Nonempty unrecognized
 comments raise. All declarations, referenced hashes and independent-image indices
 are validated before precision or memory fallback decisions.
-Absent physical admission claims produce `METADATA_MISSING`; geometry and
-output-unit omissions remain data errors. A failed non-null campaign sampling
-minimum requires a revised manifest removing that claim. The adapter evaluates
-that campaign test with the core's separate binary64 nm-frame arithmetic.
+Missing physical information such as the illuminated pupil widths can give
+`METADATA_MISSING`. Missing detector geometry or output units are errors.
+`campaign_sampling_min_m` claims that the spacing works down to that wavelength
+in meters across the campaign. The reader checks this separately from the plane
+minimum, using double precision and wavelengths converted to nm. If the check
+fails, supply a revised manifest with the campaign value set to `null`.
 
 The reader of a delivery gives incident photon fractions per pixel. Integral samples
 receive only their declared photon conversion; mean densities additionally receive the

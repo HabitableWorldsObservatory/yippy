@@ -2,9 +2,10 @@
 
 A sinc delivery is a directory of sampled off-axis planet PSFs that a coronagraph
 designer propagates at positions chosen by the reader, plus a manifest that declares
-what the samples mean. The reader is selected by the file-free `sinchole` engine, which is
-loaded through yippy with `open_yip(path).prepare(interpolation="sinc")`. This page is the
-complete contract for schema `sinc-delivery-0.1`. The parser in
+what the samples mean. yippy reads the files and passes the arrays to `sinchole`
+for interpolation. Admission is the check that the table and its declarations
+meet the conditions for sinc interpolation. This page describes the contract
+for schema `sinc-delivery-0.1`. The parser in
 `yippy.delivery.format` is the source of truth, and the notes below say which fields the
 parser reads and which it only carries along.
 
@@ -12,9 +13,10 @@ parser reads and which it only carries along.
 
 Use `open_yip(path).prepare(interpolation="sinc")` to require an admitted
 table. With `"auto"`, yippy can fall back to the blend for a full rectangle.
-A quadrant delivery has no blend fallback. A damaged file or a conflicting
-header raises an error in either mode. Check `interpolation_info` of the table for
-the selected backend and the reason for a fallback.
+A quadrant delivery rejects the default `"blend"` and has no blend fallback.
+A damaged file or a conflicting header raises an error in either mode.
+Check `interpolation_info` of the table for the selected reader and the reason
+for a fallback.
 
 For multiple planes, select one with `open_yip(path, product_id=...)`.
 Pass `sinc_options=SincOptions(...)` to `prepare` to narrow the domain,
@@ -24,19 +26,21 @@ covers [delivery examples](https://sinchole.readthedocs.io/en/latest/practice/yi
 [grid design](https://sinchole.readthedocs.io/en/latest/practice/delivery-recipe.html)
 and the [numerical contract](https://sinchole.readthedocs.io/en/latest/reference/numerical-contract.html).
 
-Two commands help a designer meet the contract.
+Start with `plan` to generate coordinates without any input files.
 
 ```bash
 pip install yippy
 yippy-sinc plan --lambda0 1e-6 --lambda-min 1e-6 --support 1 --limit 4.18 5.7 --out coords
-yippy-sinc validate path/to/delivery
 ```
 
-## Quickstart with the starter delivery
+After propagating the images and writing the manifest, run
+`yippy-sinc validate path/to/delivery` on the delivery folder.
 
-The starter delivery is a small public rehearsal: a physical-optics propagation of the
-public LUVOIR-A APLC design on a 128 by 128 pixel frame. It holds 837 positive-quadrant
-samples, 16 interior checks and 20 mirror checks, about 57 MB in total.
+## Reading a delivery without stellar or sky files
+
+For an unpacked delivery with one plane, use the router directly. Supply the
+directory as `path` and choose a position in the served region. The example
+assumes the box in the `plan` command above. Coordinates are in lambda0/D.
 
 ```python notest
 import jax
@@ -50,13 +54,9 @@ _, backend, info = route_interpolation(path, "sinc")
 psf = backend.create_psf(3.9425, 5.415)
 ```
 
-The starter is not distributed with yippy, so the example takes the path of an
-unpacked delivery directory. The starter
-holds no stellar or sky products, so `open_yip(path).prepare(interpolation="sinc")` does not
-load it yet and the read goes through the router as shown. A full delivery that
-includes the stellar products, with `point` samples, can be opened and prepared through
-`open_yip`: an optic does not take pixel integrals. The quickest check of the files is
-`yippy-sinc validate` on the unpacked directory.
+To build an optic, `open_yip` needs `legacy_package_path` and the stellar
+and sky files in that directory. `prepare()` requires point samples for
+both point sources and stars. It refuses pixel integrals.
 
 ## Choosing positions
 
@@ -74,7 +74,10 @@ numbers by hand.
 - **Checks.** Interior checks are 16 off-node positions by default, one in each of 16
   equal shells of the served radius, with a seeded angle so the set spreads around the
   quadrant. Mirror checks use eight base nodes, listed under the mirror-check columns
-  below. The same seed always gives the same list.
+  below. With `--check-layout radius` (the default), `--seed` sets the random
+  seed (default 0) and `--checks` sets the count. With `--check-layout cell`,
+  give two limits for a box. This places 16 checks in a 4 by 4 pattern in the
+  outermost cell, independent of the seed and count.
 
 One served limit means a circular region of that radius. Two limits mean a box
 $[0,R_x) \times [0,R_y)$. The `plan.json` file written next to the lists gives the
@@ -92,7 +95,7 @@ mono-000/offax_psf_offset_list.fits   offsets, (source, 2)
 checks/mono-000.fits              independent interior check images
 mirror-checks/mono-000.fits       independent negative-position images
 mirror-report.json                completed mirror and axis comparison
-legacy-yip/                       optional, a separately identified legacy view
+legacy-yip/                       stellar and sky files for open_yip
 ```
 
 Every path in the manifest is relative to the delivery directory. File names other
@@ -139,7 +142,7 @@ the manifest, but nothing reads their value.
 | `storage_dtype` | string | yes | `float32` or `float64`. Must equal the dtype of the PSF cube. |
 | `accumulation_dtype` | string | no | Carried. |
 | `spectral_sampling` | object | yes | `node_count` (equals the number of planes), `shortest_contributing_m` (equals the smallest plane value), `campaign_sampling_min_m` (number or null, the key must be present), optional `kind`, `band_edges_m`, `band_ready`. |
-| `legacy_package_path` | string | for `prepare()` | Directory with the stellar and sky products. |
+| `legacy_package_path` | string | for `open_yip` | Directory with stellar and sky products. Direct routing with `yippy.delivery.routing.route_interpolation` does not need this key. |
 | `training_coordinates_path` | string | yes | The training CSV. |
 | `planes` | list | yes | Wavelength planes, see Planes. |
 | `mirror_checks` | list | quadrant: yes | Independent negative-position records. |
@@ -189,7 +192,7 @@ Evidence codes are integers.
 | --- | --- | --- |
 | 0 | None or unknown. | Admission refuses with `METADATA_MISSING`. |
 | 1 | Declared by the designer, with a `source_id` naming the declaration. | Accepted. |
-| 2 | Established by an external, verified source. | Rejected by the parser until verified external evidence is supported. |
+| 2 | Established by an external, verified source. | The parser rejects this code. |
 
 A `value` of `false` is refused as a metadata conflict. The `source_id` must be a
 nonempty string. `support_evidence` and `reflection.evidence` use the same idea as
@@ -302,11 +305,12 @@ by `iy` then `ix`, so `index = iy * nx + ix`.
 | `x_lod`, `y_lod` | float | Signed source position, `source_index * spacing`. |
 | `flip_x`, `flip_y` | 0 or 1 | Detector axis reversals applied to the base image. |
 
-#### Why the starter has 20 mirror checks
+#### Counting mirror checks
 
 The rule for a base with both indices nonzero is three counterparts, one for each
 choice of negative sign: flip x only, flip y only, and both. A base on an axis has one
-counterpart, because the other sign changes nothing. The starter uses eight bases:
+counterpart, because the other sign changes nothing. For example, take these
+eight bases on a 27 by 31 grid.
 
 | Base `(ix, iy)` | Kind | Counterparts |
 | --- | --- | --- |
@@ -317,13 +321,10 @@ counterpart, because the other sign changes nothing. The starter uses eight base
 | (0, 14) | on the y axis | 1 |
 | (10, 0) | on the x axis | 1 |
 | (26, 1) | outer x node | 3 |
-| (3, 26) | outer node row | 3 |
+| (3, 30) | outer y node | 3 |
 
 That is six bases with three counterparts and two axis bases with one, so
-$6 \times 3 + 2 \times 1 = 20$. A description that says "three counterparts at each of
-two bases" refers only to the two outer bases. The starter's last base uses row 26,
-while the largest stored row is 30. The `plan` command uses the true outer row, so a
-fresh plan for the same region ends with base (3, 30) and stays at 20 checks.
+$6 \times 3 + 2 \times 1 = 20$.
 
 ## FITS files
 
@@ -359,7 +360,7 @@ Every PSF cube carries these keywords. The parser compares each with the manifes
 | `PIXSCALE` | `pixel_scale_lod_xy[0]` | In $\lambda_0/D$ per pixel. |
 | `XCENTER`, `YCENTER` | `detector_center_xy` | FITS 00LL corner counts minus 0.5 must equal the manifest pixel-center coordinates. |
 | `NAXIS1`, `NAXIS2` | detector columns, rows | Equal to `detector_shape_yx`. |
-| `BUNIT` | `incident_fraction_per_pixel` or `incident_fraction_per_lod2` | Not read by the parser, but required by the request. |
+| `BUNIT` | `incident_fraction_per_pixel` or `incident_fraction_per_lod2` | Record the image unit here. The parser reads the unit from the manifest. |
 
 In a native yield input package `MINLAM` and `MAXLAM` are the ends of the passband and
 `LAMBDA` is its center, for a flat spectrum (Stark and Krist 2019, *Standardized
@@ -369,10 +370,13 @@ and equal or absent limits as one wavelength. The limits in `stellar_intens.fits
 agree with the off-axis limits. The limits in `sky_trans.fits` may differ.
 
 The unit of `LAMBDA`, `MINLAM`, `MAXLAM` and `D` is read from the header comment (words
-such as `m`, `nm` or `micron`). With no recognizable unit the parser assumes meters and
-logs a warning, so write meters and put `m` in the comment. For `PIXSCALE` an empty
-comment, `lambda0/D` or `lod` means $\lambda_0/D$ per pixel, and an angular unit such
-as `arcsec` is converted. Any other keyword is ignored.
+such as `m`, `nm` or `micron`). Without a recognized unit, validation of the
+delivery PSF cube assumes meters and logs a warning. Native products, including
+stellar and sky files under `legacy_package_path`, default to microns for the
+three wavelength cards and meters for `D`. Give each unit in the comment.
+For the delivery cube, an empty `PIXSCALE` comment, `lambda0/D` or `lod` means
+$\lambda_0/D$ per pixel. The parser converts recognized angular units such as
+`arcsec` and rejects other nonempty comments.
 
 ### Independent check and mirror images
 
@@ -404,8 +408,8 @@ detector axis is reversed on the base image.
 
 `mirror-report.json` is hashed by the parser (`reflection.report_sha256`) and the parser
 requires it to exist. The comparison itself is recomputed from the images at admission,
-so the report is a record for the designer and the receiver. The schema the request
-tools write and read:
+so the file records the comparison for the designer and the receiver.
+The following fields describe the comparison.
 
 | Key | Type | Meaning |
 | --- | --- | --- |
@@ -418,12 +422,10 @@ tools write and read:
 
 ## Legacy view
 
-`legacy-yip/` is optional. When present it holds a separately identified comparison
-copy of the planet products in the older YIP conventions, with wavelength headers in
-microns, and a short `README.txt` that says so. Its images and offsets equal the
-delivered arrays. It is never used for sinc reads. `prepare()` reads stellar and sky
-products from the directory named by `legacy_package_path`, so a complete YIP
-package must live there.
+`open_yip` reads the stellar intensity, stellar diameter list and sky transmission
+from `legacy_package_path`. A comparison copy of the planet images and offsets
+in native YIP format is optional. The reader uses the planet files named by
+the selected plane even when a comparison copy is present.
 
 ## Annotated example
 
@@ -556,10 +558,7 @@ and axis residuals.
 
 - **Interior checks.** The residual is the largest absolute pixel difference between the
   read image and the independent image, divided by the independent local peak. The
-  acceptance level is $10^{-5}$ of the local peak. The rehearsal delivery reads 1.4e-6
-  at worst and 7.8e-7 at the median, so the level leaves a margin of about seven for a
-  clean propagation. A tighter level of $10^{-6}$ would reject that clean delivery,
-  and the blend reader on the same checks is off by about $0.2$.
+  acceptance level is $10^{-5}$ of the local peak.
 - **Mirror and axis checks.** The limit is the fixed $10^{-6}$ of the declared
   tolerance. An axis image passes if its flip is bit-for-bit identical or its relative
   residual is within the limit.

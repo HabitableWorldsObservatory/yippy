@@ -67,7 +67,7 @@ class OffsetBlend(eqx.Module):
     drag the others. Elsewhere the light follows a monotone cubic through the light of
     the rings, and is linear in the angle.
 
-    **As before,** in proportion to the distance and without a division, images are
+    In proportion to the distance and without a division, images are
     mixed up to the first ring around an image on the axis, which is what the
     coronagraph leaks and not the shape of a source, and where the stamp ends within 2
     lambda/D of a source, because the image has lost light there.

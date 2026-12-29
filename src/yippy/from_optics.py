@@ -1,8 +1,9 @@
 """Write a yield input package from any optic.
 
 :func:`write_optics` asks an optic of ``optixstuff`` for its images and writes the five
-files of a package. It reads ``columns``, ``uniform`` and ``lattice``, and nothing else
-of the optic.
+files of a package. It uses ``columns``, ``uniform`` and ``lattice``. Unless
+``obscured`` is given, it also reads ``open_share``. The ``OPTDIG`` header
+card holds a digest of the whole optic.
 """
 
 import logging
@@ -432,7 +433,7 @@ def _nodes_of(optics, band, lod, grid, reach, error):
         if worst <= error / 10:
             return rules[0]
         if count > 24:
-            raise ValueError("the band needs more than 25 wavelengths: narrow it")
+            raise ValueError(f"{count} wavelengths are too few for the band: narrow it")
         count = 2 * count + 1
 
 
@@ -578,8 +579,8 @@ def write_optics(
 
     Raises:
         ValueError: If the optic refuses the band, cannot place a source within the
-            reach, or cannot be read from a table within ``error``. Also if the mirror
-            is larger than the disk of its ``diameter_m``, as a square on its side is.
+            reach, or cannot be read from a table within ``error``. Also if
+            ``obscured`` is omitted and the open share exceeds 1.05.
     """
     require_float64("write_optics")
     if not (reach_lod >= 1 and star_arcsec > 0 and 0 < error < 0.5):

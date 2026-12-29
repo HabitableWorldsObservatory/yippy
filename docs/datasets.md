@@ -19,12 +19,8 @@ The catalog is hosted as assets on a tagged GitHub release of the yippy
 repository and cached locally on first use.
 
 ```{note}
-The catalog currently includes a handful of reference YIPs from the
-Coronagraph Design Survey. Long-term YIP hosting will be provided by
-ExEP, and the discovery API here will grow back into a thin proxy over
-that catalog when it comes online. For production work or YIPs outside
-this set, manage your own YIP paths and pass them to
-`open_yip(path)`.
+The catalog includes reference YIPs from the Coronagraph Design Survey.
+For other packages, pass a local folder to `open_yip(path)`.
 ```
 
 ## Available datasets
@@ -59,8 +55,9 @@ Read `yip_info(name).sampling` for the sampling regime. Some names, such as
   its position angle, so azimuthal structure in the tabulated PSFs keeps
   its +x orientation. Not recommended for spatially-resolved image
   simulation.
-- `_2d` -- full 2D off-axis grid. Captures azimuthal variation; required
-  whenever PSF asymmetries matter (e.g. for spatially-resolved benchmarks).
+- `_2d` means that offsets vary along both axes. This samples azimuthal
+  variation. For example, `eac1_aavc_2d` covers one quadrant and yippy
+  mirrors it into the other three.
 
 ## Downloading a YIP via `fetch_yip`
 
@@ -84,9 +81,8 @@ path = yippy.fetch_yip("eac1_aavc_2d")
 table = open_yip(path).prepare()
 ```
 
-The first call downloads and unpacks the archive into the pooch cache
-(roughly 30 MB per 1D YIP, ~75 MB for the 2D AAVC). Subsequent calls hit
-the cache and still verify the archive digest.
+The first call downloads and unpacks the archive into the pooch cache.
+Subsequent calls use the cache and still verify the archive digest.
 
 ## Cache location
 
@@ -224,7 +220,8 @@ prescription its tables were computed with, for example the name of an aperture
 file or of a design revision. yippy never derives one from the diameter or the
 obscuration, because two pupils of equal extent are different prescriptions.
 
-A producer writes the name with `yip_header(..., pupil_id="name")`, which adds
-the `PUPIL_ID` card, or as the optional `pupil_id` key of a versioned delivery
-manifest. `prepare()` refuses files with different names, and
-`table.header.pupil_id` holds the one of the off-axis images, or `None`.
+`yippy.writer.yip_header(..., pupil_id="name")` adds the `PUPIL_ID` card.
+A [sinc delivery](sinc-delivery.md) stores sampled point images and a JSON
+file describing them. That file can also specify `pupil_id`. An empty
+identifier is invalid. `prepare()` refuses conflicting names.
+`table.header.pupil_id` holds the name for the off-axis images, or `None`.

@@ -16,7 +16,9 @@ class SincOptions:
     """Select a fixed product and optional sinc construction controls.
 
     Attributes:
-        product_id: Exact manifest plane ID, required for multiple planes.
+        product_id: Manifest plane ID. For multiple planes select one with
+            ``open_yip(path, product_id=...)``. For an open package this field
+            may only repeat the selected ID. For direct routing it selects the plane.
         domain: Optional permission restriction in reference lambda/D.
         memory: Explicit MemoryBudget. None uses array-size estimates
             for admission, one query chunk, 256-pixel tiles and 1024 outputs.

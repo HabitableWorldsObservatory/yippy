@@ -242,7 +242,9 @@ def select_plane(manifest, selected):
         raise ValueError("Delivery plane IDs must be nonempty and unique")
     if selected is None:
         if len(planes) != 1:
-            raise ValueError("sinc_options.product_id is required for multiple planes")
+            raise ValueError(
+                f"The delivery has several planes, choose one with product_id: {ids}"
+            )
         selected = ids[0]
     if selected not in ids:
         raise ValueError(f"Unknown product_id: {selected}")

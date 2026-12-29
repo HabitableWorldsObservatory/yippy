@@ -107,9 +107,9 @@ class TableOptics(AbstractOptics):
     delivered diameter, makes the whole image unknown. A disk that reaches over the last
     offset has no place.
 
-    **An even sky** is the delivered sky transmission, which holds the light of the
-    whole sky, averaged over the symmetry of the table: over angle for offsets along one
-    axis, over the four mirror images for a quadrant.
+    **An even sky** uses the delivered sky transmission. Native tables along one
+    axis average it over angle. Native quadrant tables average the four reflections
+    if the sky grid has a geometric center. Other reads use the map as supplied.
 
     **Positions.** A quadrant is mirrored. A table along one axis is mirrored and moved
     and not turned, so below 2 lambda/D use a quadrant table for the shape of an image
@@ -209,7 +209,7 @@ class TableOptics(AbstractOptics):
         A package is one drawing in lambda/D, so both share all of their arrays, and
         the second one takes neither the time nor the memory of the first::
 
-            blue = TableOptics(package, band=Band(500.0, 550.0))
+            blue = TableOptics(package.prepare(), band=Band(500.0, 550.0))
             red = blue.with_band(Band(700.0, 770.0))
         """
         return TableOptics(self.table, band=band, _own=self._own)
