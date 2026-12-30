@@ -3,5 +3,5 @@
 hwoutils @ git+https://github.com/CoreySpohn/hwoutils@be4076a9c99d750f351e1dfe32e98c9ab5036545
 orbix @ git+https://github.com/CoreySpohn/orbix@83c76cc98d3e9e59d3c5a5c3f03e3a585eacc993
 optixstuff @ git+https://github.com/CoreySpohn/optixstuff@46650ba057484fe7e1f833a2d32ebb9e7ac05d7a
-sinchole @ git+https://github.com/CoreySpohn/sinchole@faf25b47b60c85106e504d3aae861849bdd20f38
+sinchole @ git+https://github.com/CoreySpohn/sinchole@c35fda285c267fa5259d3dd17f1b1bdf5954544b
 priorities @ git+https://github.com/CoreySpohn/priorities@739b6284e962f1a3b50efa3b994abfe3e3ec5a8b
