@@ -1,6 +1,6 @@
 repos:
   - repo: https://github.com/CoreySpohn/hwoutils
-    rev: v3.0.0
+    rev: v4.0.0
     hooks:
       - id: no-internal-refs
       - id: precision-guard
@@ -20,7 +20,7 @@ repos:
         args: [--fix]
       - id: ruff-format
   - repo: https://github.com/jsh9/pydoclint
-    rev: 0.12.0
+    rev: 0.12.1
     hooks:
       - id: pydoclint-flake8
         args:
